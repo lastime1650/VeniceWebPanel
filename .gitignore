@@ -1,0 +1,45 @@
+# Allow-list: this repository is public, so only application source is tracked.
+# Secrets, user data, street-view photos, map source data, models and builds stay local.
+/*
+!/.gitignore
+!/package.json
+!/package-lock.json
+!/index.html
+!/vite.config.ts
+!/tsconfig*.json
+!/start-*.ps1
+!/start-*.bat
+!/src/
+!/server/
+!/scripts/
+!/maplab/
+!/vrm-studio/
+!/handsfree/
+!/beta/
+!/android/
+!/public/
+/android/*
+!/android/app/
+!/android/build.mjs
+/public/*
+!/public/*.png
+!/public/icon.svg
+!/public/manifest.json
+!/public/sw.js
+
+node_modules/
+__pycache__/
+*.pyc
+*.log
+*.bak*
+.env*
+*.key
+*.pem
+*.p12
+*.pass
+*.jks
+*.keystore
+rclone.conf
+# Sign images may derive from street-view shots (photos never leave this PC)
+/scripts/**/*.png
+/scripts/**/*.jpg

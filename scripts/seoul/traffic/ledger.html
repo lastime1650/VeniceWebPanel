@@ -1,0 +1,64 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서울 안전표지 판정 대장</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#11302c;background:#f4f6f3;font:15px/1.6 'Malgun Gothic',sans-serif;word-break:keep-all}
+header{background:#103733;color:white;padding:18px clamp(14px,5vw,72px);display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header a{color:#d7fcf1}h1{margin:0;font-size:23px}main{max-width:1300px;margin:auto;padding:12px clamp(12px,3vw,40px)}
+section,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
+input,select,button{font:inherit;padding:8px;border-radius:6px;background:white;color:#103733;border:1px solid #a1b7b1;max-width:100%}
+input{min-width:120px;flex:1}button{cursor:pointer;padding:6px 14px}button:hover{background:#154842;color:white}button:disabled{opacity:.3}#count{margin-right:auto}
+.scroll{overflow:auto;background:white;border-radius:9px;max-height:66vh;border:1px solid #ddd}
+table{border-collapse:collapse;width:100%;font-size:14px}td,th{text-align:left;padding:8px 12px;border-bottom:1px solid #d9e0dd;white-space:nowrap}
+th{background:#e0eee9;position:sticky;top:0}td:first-child{font-variant-numeric:tabular-nums}td:nth-child(3){white-space:normal;min-width:146px;max-width:220px;overflow-wrap:anywhere}
+td:last-child{width:6em}tr:hover{background:#eff8f1}small{display:block;color:#4b6962}
+a{color:#145d53;text-underline-offset:4px}canvas{display:block;max-width:64px;max-height:56px;background:#a2afa9;border-radius:4px}b{color:#ad451c}
+</style>
+<header><h1>서울 안전표지 판정 대장</h1><a href="index.html">검수실로 돌아가기</a></header>
+<main><p>정밀도로지도에 있는 표지 하나당 한 행입니다. 가까운 서울시 표지와의 거리만으로 동일 시설임을 확정하지 않습니다. 지도 링크는 해당 좌표 주변을 엽니다. 보류 행은 도안이 표시되지 않습니다.</p>
+<section>
+<select id="gu" aria-label="자치구"><option value="">전체 구역</option><option value="city">서울 25개 구</option></select>
+<select id="status" aria-label="판정"><option value="">모든 판정</option><option value="pending">전체 보류</option><option value="yes">도안 연결</option><option value="diff">두 자료의 의미가 다름</option></select>
+<input id="search" type="search" placeholder="지도 ID, 원문 또는 도안 번호 검색" aria-label="표지 검색">
+<button id="reset">초기화</button></section>
+<nav><strong id="count"></strong><button id="back">이전</button><span id="page"></span><button id="next">다음</button></nav>
+<div class="scroll"><table><thead><tr><th>지도 ID · 지역</th><th>판정</th><th>원문 · 세부 번호</th><th>지도 해석</th><th>서울시 후보 · 이격</th><th>적용 도안</th><th>지도</th></tr></thead><tbody id="table"></tbody></table></div>
+<p>적용 도안은 Three.js 배포 시트에서 해당 영역을 직접 읽습니다. 좌표와 시트는 프로젝트의 원점과 배포 폴더 기준입니다. 원문이 깨진 경우 판정 당시 문자열을 유지합니다. 서울시 후보 아래 번호는 0부터 시작하는 A064 원자료 행입니다.</p>
+<a href="review.md">판정 기준과 한계</a>　<a href="decisions.json">전체 판정 JSON</a>　<a href="sources.json">출처와 원본 해시</a></main>
+<script>
+const d=/*DATA*/,els=id=>document.getElementById(id),images={};
+const labels={'speed-conflict':'제한속도 충돌',conflict:'번호와 명칭 충돌','class-mismatch':'유형 불일치','duplicate-id':'중복 번호',value:'값 불충분','missing-art':'미확정 도안',unread:'판독 보류',blank:'정보 공란',B1:'정밀지도 번호',remark:'표지 명칭',A064:'서울시 자료로 보충'};
+function add(base,name,t){const e=document.createElement(name);if(t!=null)e.textContent=t;base.append(e);return e}
+d.groups.forEach((gu,i)=>add(els('gu'),'option',gu).value=i);
+for(const [k,v]of Object.entries(labels))add(els('status'),'option',v).value=k;
+const size=40;let found=[],index=0;
+function draw(cell,number){
+ const [file,x,y,w,h]=d.codes[number],c=add(cell,'canvas');c.width=w;c.height=h;c.title=number;
+ if(!images[file]){const im=new Image();im.src='../../public/seoul-traffic/'+file;images[file]=im}
+ const im=images[file];const paint=()=>{c.getContext('2d').drawImage(im,x,y,w,h,0,0,w,h);c.dataset.ready='yes'};
+ if(im.complete&&im.naturalWidth)paint();else im.addEventListener('load',paint,{once:true});
+ add(cell,'small',number)
+}
+function render(){
+ els('table').replaceChildren();els('count').textContent=found.length.toLocaleString('ko-KR')+'행';
+ els('page').textContent=(found.length?index+1:0)+' / '+Math.ceil(found.length/size);
+ els('back').disabled=index===0;els('next').disabled=(index+1)*size>=found.length;
+ for(const [id,g,x,z,code,why,sub,word,n,p,distance,record]of found.slice(index*size,(index+1)*size)){
+  const tr=add(els('table'),'tr');const cell=t=>add(tr,'td',t);
+  add(cell(id),'small',d.groups[g]);add(cell(),code?'span':'b',labels[why]);add(cell(word||'—'),'small',sub||'');cell(n||'—');
+  const other=cell(p||'—');if(p)add(other,'small',distance+' m · #'+record);
+  if(code)draw(cell(),code);else cell('보류');
+  const a=add(cell(),'a','주변 보기');a.target='_blank';a.rel='noopener';
+  a.href='http://localhost:3847/maplab/?light=replica&photoreal=1&weather=overcast&flare=0&at='+(37.5025-z/110574)+','+(127.115+x/(111320*Math.cos(37.5025*Math.PI/180)));
+ }
+ document.querySelector('.scroll').scrollTop=0
+}
+function filter(){
+ const s=els('status').value,g=els('gu').value,q=els('search').value.toLowerCase().trim();
+ found=d.rows.filter(r=>(g===''||(g==='city'?r[1]!==25:r[1]===+g))&&(!s||(s==='pending'?!r[4]:s==='yes'?!!r[4]:s==='diff'?r[8]&&r[9]&&r[8]!==r[9]:r[5]===s))&&(!q||[0,4,6,7,8,9].some(i=>r[i].toLowerCase().includes(q))));
+ index=0;render()
+}
+els('search').oninput=els('status').onchange=els('gu').onchange=filter;
+els('next').onclick=()=>{index++;render()};els('back').onclick=()=>{index--;render()};
+els('reset').onclick=()=>{for(const k of ['search','gu','status'])els(k).value='';filter()};
+filter()
+</script></html>

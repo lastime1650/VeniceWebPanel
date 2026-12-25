@@ -1,0 +1,473 @@
+import {createHash} from 'node:crypto';
+const keyOf=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+
+// Validate the advertised subset of JSON Schema. Callers run coerceArgs first,
+// which only turns unambiguous forms ("3", "true", one string for a list, null
+// for an optional field) into the declared type. Anything still mistyped after
+// that is rejected here. Workspace tools have separate, versioned validators.
+export function validateArgs(schema, value, at = 'arguments') {
+  if (!schema || schema === true) return;
+  const fail = why => { throw new Error('Invalid ' + at + ': ' + why + '. No action taken.'); };
+  const type = Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value;
+  if (schema.type && ![schema.type].flat().some(t => t === type || (t === 'integer' && Number.isSafeInteger(value)))) fail('expected ' + schema.type);
+  if (schema.enum && !schema.enum.includes(value)) fail('not an allowed value');
+  if (type === 'object') {
+    for (const k of schema.required || []) if (!Object.hasOwn(value, k)) fail('missing ' + k);
+    for (const [k, v] of Object.entries(value)) {
+      if (v === undefined && !schema.required?.includes(k)) continue;
+      const known = Object.hasOwn(schema.properties || {}, k);
+      if (!known && schema.additionalProperties === false) fail('unknown field ' + k);
+      validateArgs(known ? schema.properties[k] : schema.additionalProperties, v, at + '.' + k);
+    }
+  } else if (type === 'array') {
+    if (value.length < schema.minItems || value.length > schema.maxItems) fail('invalid item count');
+    if (schema.items) value.forEach((v,i) => validateArgs(schema.items, v, at + '[' + i + ']'));
+  } else if (type === 'number') {
+    if (!Number.isFinite(value) || value < schema.minimum || value > schema.maximum) fail('out of range');
+  } else if (type === 'string' && (value.length < schema.minLength || value.length > schema.maxLength)) fail('invalid length');
+}
+
+// ---------- Argument coercion (all tools, before validation) ----------
+// Models differ in how they send arguments: "3" for 3, "true" for true, one
+// path for a list, null for "not set". Only those obvious forms are converted;
+// the strict validator still rejects everything else.
+const fits = (type, v) => type === 'integer' ? Number.isSafeInteger(v)
+  : type === 'number' ? typeof v === 'number' && Number.isFinite(v)
+  : type === 'array' ? Array.isArray(v)
+  : type === 'object' ? v !== null && typeof v === 'object' && !Array.isArray(v)
+  : type === 'null' ? v === null : typeof v === type;
+function convert(type, v, round) {
+  if ((type === 'integer' || type === 'number') && typeof v === 'string' && /^\s*-?\d+(?:\.\d+)?\s*$/.test(v)) {
+    const n = Number(v);
+    return type === 'number' || Number.isInteger(n) ? n : round ? Math.round(n) : undefined;
+  }
+  if (type === 'integer' && typeof v === 'number' && Number.isFinite(v)) return round ? Math.round(v) : undefined;
+  if (type === 'boolean' && typeof v === 'string' && /^\s*(?:true|false)\s*$/i.test(v)) return v.trim().toLowerCase() === 'true';
+  if (type === 'string' && typeof v === 'number' && Number.isFinite(v)) return String(v);
+  if (type === 'array' && typeof v === 'string') {
+    if (/^\s*\[/.test(v)) { try { const a = JSON.parse(v); if (Array.isArray(a)) return a; } catch {} }
+    return [v];
+  }
+  if (type === 'object' && typeof v === 'string' && /^\s*\{/.test(v)) {
+    try { const o = JSON.parse(repairJsonText(v)); if (fits('object', o)) return o; } catch {}
+  }
+  return undefined;
+}
+function coerceValue(def, v, round, depth) {
+  if (!def || typeof def !== 'object' || v === undefined || depth > 8) return v;
+  const types = [def.type].flat().filter(Boolean);
+  let out = v;
+  if (types.length && !types.some(t => fits(t, v))) {
+    for (const t of types) {
+      const next = convert(t, v, round);
+      if (next !== undefined && fits(t, next)) { out = next; break; }
+    }
+  }
+  if (Array.isArray(out) && def.items && typeof def.items === 'object') out = out.map(item => coerceValue(def.items, item, round, depth + 1));
+  else if (fits('object', out) && (def.properties || (def.additionalProperties && typeof def.additionalProperties === 'object'))) coerceArgs(def, out, { round, depth: depth + 1 });
+  if (typeof out === 'string' && Array.isArray(def.enum) && !def.enum.includes(out)) {
+    const hit = def.enum.find(e => typeof e === 'string' && e.toLowerCase() === out.trim().toLowerCase());
+    if (hit !== undefined) out = hit;
+  }
+  return out;
+}
+// Mutates and returns args. `round` keeps the browser tools' old behaviour of
+// rounding fractional coordinates; elsewhere a fractional integer stays invalid.
+export function coerceArgs(schema, args, { round = false, depth = 0 } = {}) {
+  if (!schema || typeof schema !== 'object' || !fits('object', args) || depth > 8) return args;
+  const props = schema.properties || {};
+  const required = new Set(schema.required || []);
+  for (const key of Object.keys(args)) {
+    const def = Object.hasOwn(props, key) ? props[key]
+      : schema.additionalProperties && typeof schema.additionalProperties === 'object' ? schema.additionalProperties : null;
+    if (args[key] === null && !required.has(key) && ![def?.type].flat().includes('null')) { delete args[key]; continue; }
+    if (def) args[key] = coerceValue(def, args[key], round, depth + 1);
+  }
+  return args;
+}
+
+// Light repair of tool-call JSON: code fences, trailing commas, a double-encoded
+// object. Never guesses missing values.
+export function repairJsonText(text) {
+  let s = String(text ?? '').trim();
+  const fence = /^```[\w-]*[ \t]*\r?\n?([\s\S]*?)\r?\n?```$/.exec(s);
+  if (fence) s = fence[1].trim();
+  let out = '', inString = false, escaped = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (inString) {
+      out += c;
+      if (escaped) escaped = false; else if (c === '\\') escaped = true; else if (c === '"') inString = false;
+      continue;
+    }
+    if (c === '"') { inString = true; out += c; continue; }
+    if (c === ',') {
+      let j = i + 1;
+      while (j < s.length && /\s/.test(s[j])) j++;
+      if (s[j] === '}' || s[j] === ']') continue;
+    }
+    out += c;
+  }
+  return out;
+}
+export function parseToolArguments(raw) {
+  if (raw == null || raw === '') return {};
+  if (typeof raw === 'object') return raw;
+  let value;
+  try { value = JSON.parse(raw); } catch (first) {
+    const repaired = repairJsonText(raw);
+    if (repaired === String(raw).trim()) throw first;
+    try { value = JSON.parse(repaired); } catch { throw first; }
+  }
+  if (typeof value === 'string' && /^\s*\{/.test(value)) {
+    try { value = JSON.parse(repairJsonText(value)); } catch {}
+  }
+  return value;
+}
+
+export function resultFailed(meta = {}) {
+  return !!(meta.diagnostics>0 || meta.searchFailed || meta.timedOut || meta.aborted || meta.refused || meta.planRejected || meta.testPassed === false ||
+    meta.hooksPassed === false || meta.asserted === false || meta.fileVerified === false || meta.subagentFailed > 0 ||
+    (meta.exitCode != null && meta.exitCode !== 0));
+}
+
+// A transport success, a checklist and an assertion are different observations.
+export function trackChecks(failures,t) {
+  const m=t.meta||{}, a=t.args||{};
+  const path=m.path||a.path||'';
+  const bad=t.status==='error'||resultFailed(m);
+  const set=(key,label)=>{
+    if (bad) failures[key]=label;
+    else if(t.status==='done'&&!m.noEvidence)delete failures[key];
+  };
+  if(t.name==='assert_state')set('assert:'+keyOf([path,a.check,a.expected]),'assert_state '+path);
+  if(t.name==='run_tests'){
+    const targets=m.tests||a.tests||a.changed||[];
+    if(!Array.isArray(targets))return;
+    for(const f of targets)set('test:'+f,'run_tests '+f);
+  }
+  if(t.name==='run_powershell' && (m.exitCode!=null||m.timedOut||m.aborted))set('cmd:'+keyOf(a.command||''),m.timedOut?'PowerShell timeout':'PowerShell exit '+m.exitCode);
+  if(t.name==='project_inspect'&&a.operation==='diagnostics'){
+    const rows=m.counts||(Array.isArray(a.configs)?a.configs:[a.config]).map(config=>({config,count:bad?1:0}));
+    for(const row of rows){
+      const key='ts:'+keyOf([row.config||a.config||'default',path]);
+      if(row.count)failures[key]='TypeScript '+[row.config,path].filter(Boolean).join(' ');
+      else if(t.status==='done'||m.counts)delete failures[key];
+    }
+  }
+  if(t.name==='project_inspect'&&a.operation==='architecture')set('ts:architecture:'+keyOf(a.rules||[]),'Architecture');
+  if(m.fileChanged||['write_file','edit_file','delete_file','apply_edits'].includes(t.name)){
+    for(const f of Array.isArray(a.edits)?a.edits.map(e=>e?.path):[path])set('file:'+f,'file '+f);
+  }
+}
+export const editRequest=text=>/변경|수정|고쳐|생성|저장|삭제|구현|추가해|바꿔|바꾸|업그레이드|\b(?:edit|change|write|create|save|replace|delete|modify|implement|fix|update)\b/i.test(text)
+  && /(?:파일|폴더|문서|코드|프로젝트|저장소|앱|[^\s]+\.[a-z0-9]{1,9}\b|\b(?:file|repo|code|project|directory|folder)\b)/i.test(text)
+  && !/(?:하지\s*마|설명만|검토만|방법|어떻게|\bhow (?:to|do)|do not|don't)/i.test(text);
+
+// ---------- Action requests and completion claims (no file noun required) ----------
+// Conservative on purpose: a question, a how-to, a writing task or a negated
+// request is never an action request. "Run"/"check" verbs are not counted.
+const KO_ACTION = /(?:고쳐|고치|수정|변경|바꿔|바꾸|추가|삭제|지워|지우|제거|생성|만들어|설치|배포|적용|반영|저장|업데이트|업그레이드|구현|리팩터링|리팩토링|빌드|커밋|푸시|전송|보내|등록|설정|재시작|재부팅|옮겨|이동|복사|해결|패치|마이그레이션|초기화|올려)\s*(?:해\s*(?:줘|주세요|주십시오|줄래|주라|봐|요|라|야|줄\s*수|주실|주시겠)?|하(?:세요|라|자|십시오|도록)|해서|하고|줘|주세요|주십시오|줄래|주라|부탁)/;
+const KO_REQUEST_QUESTION = /(?:줄래|줄\s*수\s*있|주실|주시겠|해\s*줄|해\s*봐)/;
+const EN_ACTION = /(?:^|[.!;:\n]\s*|\b(?:please|pls|kindly|can you|could you|would you|will you|go ahead and|now|then|and)\s+)(?:fix|change|update|modify|edit|create|add|remove|delete|install|deploy|apply|save|implement|refactor|build|commit|push|send|rename|move|copy|configure|enable|disable|restart|migrate|upgrade|patch|resolve|replace|set\s+up)\b/i;
+const STATUS_QUESTION = /^\s*(?:did|have|has|is|are|was|were|do|does|why|how|what|which|where|when|who)\b/i;
+const QUESTION_KO = /(?:어떻게|왜|무엇|뭐(?:야|지|예요|에요|가)?|어디|언제|누가|방법|가능(?:해|할까|한가|합니까)|인가요|일까|맞(?:아|나요|습니까)|설명(?:해|하)|알려\s*(?:줘|주세요|줄래)|가르쳐|어때)/;
+const NEGATED = /(?:하지\s*마|하지\s*말|하지\s*않|말고는|금지|설명만|검토만|확인만|분석만|계획만|제안만|보기만|\bdo not\b|\bdon't\b|\bwithout (?:changing|editing|touching)\b|\bonly (?:explain|describe|review|check)\b)/i;
+const WRITING = /(?:이메일|메일|편지|답장|초안|문장|문단|단락|글을|글\s|시를|소설|가사|대본|기사|블로그|에세이|자기소개서|발표문|요약|번역|문구|카피|슬로건|맞춤법|\b(?:email|letter|essay|poem|story|lyrics|summary|draft|translation|blog|article|tweet|caption|sentence|paragraph|wording|grammar|tagline)s?\b)/i;
+const TARGET = /(?:파일|폴더|코드|스크립트|프로젝트|저장소|레포|서버|빌드|패키지|데이터베이스|설정|버그|오류|에러|테스트|함수|클래스|모듈|컴포넌트|페이지|화면|버튼|엔드포인트|브랜치|커밋|[^\s]+\.[a-z0-9]{1,9}\b|\b(?:file|folder|code|script|project|repo|app|server|build|package|database|config|bug|error|test|function|class|module|component|page|button|endpoint|branch|commit|API|DB)s?\b)/i;
+export function actionRequest(text) {
+  const t = String(text || '').slice(-1600).trim();
+  if (!t || NEGATED.test(t)) return false;
+  if (WRITING.test(t) && !TARGET.test(t)) return false;
+  const ko = KO_ACTION.exec(t);
+  if (ko) {
+    const question = /[?？]\s*$/.test(t) && !KO_REQUEST_QUESTION.test(t);
+    return !question && !QUESTION_KO.test(t.slice(ko.index));
+  }
+  if (!EN_ACTION.test(t) || STATUS_QUESTION.test(t)) return false;
+  return !/\bhow (?:to|do|can|should)\b|\bexplain\b|\bwhat (?:is|are|does)\b/i.test(t);
+}
+const KO_DONE = /(?:고쳤|(?:수정|변경|추가|삭제|제거|생성|설치|배포|적용|반영|저장|업데이트|업그레이드|구현|해결|커밋|푸시|전송|발송|등록|설정|재시작|재부팅|초기화|실행|업로드|마이그레이션|이동|복사|패치|처리|완료)(?:했|하였|됐|되었|시켰)|(?:수정|변경|추가|삭제|생성|설치|배포|적용|반영|저장|업데이트|구현|해결|커밋|푸시|전송|등록|설정|처리)\s*완료|완료(?:입니다|됨)|바꿨|바꾸었|지웠|만들었|보냈|옮겼|마쳤|끝냈|✅)/;
+const EN_DONE = /\b(?:I(?:'ve| have)?\s+(?:just\s+|now\s+|successfully\s+|already\s+)?(?:fixed|changed|updated|modified|edited|created|added|removed|deleted|installed|deployed|applied|saved|implemented|refactored|built|committed|pushed|sent|renamed|moved|copied|configured|enabled|disabled|restarted|migrated|upgraded|patched|resolved|replaced|rewrote|set up|ran|executed|launched|started|uploaded|initiali[sz]ed|reset|rebooted|published|posted)|(?:has|have) (?:now )?been (?:successfully\s+)?(?:fixed|changed|updated|modified|created|added|removed|deleted|installed|deployed|applied|saved|implemented|resolved|configured|restarted|replaced)|(?:is|are) (?:now |already )?(?:fixed|updated|resolved|installed|deployed|configured|in place))\b|^\s*(?:all\s+)?done\b/im;
+const NOT_DONE = /(?:(?:완료|변경|수정|저장|실행|통과|적용|고치|해결)(?:하지|할 수 없|되지|못)|못\s*(?:했|하였)|않았|실패|보류|불가|\b(?:failed|unable|cannot|can't|couldn't|could not|did not|didn't|not (?:yet )?(?:completed|done|fixed|applied|changed))\b)/i;
+export const completionClaim = text => {
+  const t = String(text || '');
+  return (KO_DONE.test(t) || EN_DONE.test(t)) && !NOT_DONE.test(t);
+};
+
+// Only literal, positive single-value requirements can be checked without
+// guessing user intent. More complex criteria belong to independent review.
+// A later correction ("정정: purple 말고 green", "not X but Y", "Y instead of X")
+// replaces the earlier literal for the same file instead of adding a goal.
+const GOAL_LINE=/^(?:[-*]\s*)?([\p{L}\p{N}_-][\p{L}\p{N}_.\/-]*\.[\w]+?)(?:의\s*값[은는이가]\s*["']?([\p{L}\p{N}_-]+?)["']?(?:이?어야|여야)|\s*내용(?:을|은)?\s+["']?([\p{L}\p{N}_-]+?)["']?(?:으로|로)\s*(?:수정|변경|바꿔)(?!하지|하지\s*마)|\s+must\s+contain\s+["']?([\p{L}\p{N}_-]+)["']?(?=[.!\s]|$))/iu;
+const GOAL_NEGATION=/(?:취소|하지\s*마|하지\s*말|하지\s*않|대신|아니라|필요\s*없|예시|example|unless|except)/i;
+const CORRECTION_MARK=/^(?:[-*]\s*)?(?:정정|correction|fix)\s*[:：]\s*/i;
+const WORD='["\']?([\\p{L}\\p{N}_-]+?)["\']?';
+const GREEDY=WORD.replace('+?','+');
+// English words end at a word boundary (a lazy word must not split "purple").
+const WORD_EN=WORD+'(?![\\p{L}\\p{N}_-])';
+const PAIRS=[
+  [new RegExp(WORD+'\\s*(?:말고|아니고|대신(?:에)?|(?:이|가)?\\s*아니라)\\s*,?\\s*'+GREEDY,'iu'),1,2],
+  [new RegExp('\\bnot\\s+'+WORD_EN+'\\s*,?\\s*but\\s+'+GREEDY,'iu'),1,2],
+  [new RegExp('\\binstead\\s+of\\s+'+WORD_EN+'\\s*,?\\s*(?:use\\s+|make\\s+it\\s+)?'+GREEDY,'iu'),1,2],
+  [new RegExp(WORD_EN+'\\s+instead\\s+of\\s+'+GREEDY,'iu'),2,1],
+  [new RegExp(WORD_EN+'\\s*,\\s*not\\s+'+GREEDY,'iu'),2,1],
+];
+// "green으로" -> "green". A Hangul word ("고양이") is never cut: only a particle
+// after a non-Hangul literal is removed.
+const literal=v=>{
+  const s=String(v||'');
+  const m=/^(.*[^\uAC00-\uD7A3\s])(?:으로요|로요|으로|로|이어야|여야|이에요|예요|입니다|이다|을|를|이|가|은|는)$/u.exec(s);
+  return m?m[1]:s;
+};
+function correctionOf(line,marked){
+  for(const [re,from,to] of PAIRS){
+    const m=re.exec(line);
+    if(m)return {old:literal(m[from]),value:literal(m[to]),match:m[0],raw:m[to]};
+  }
+  const alone=/^(?:(?:use|make it|set it to|change it to)\s+)?["']?([\p{L}\p{N}_-]+)["']?\s+instead[.!]?$/iu.exec(line)
+    || (marked&&/^(?:값은\s*)?["']?([\p{L}\p{N}_-]+)["']?[.!]?$/u.exec(line));
+  return alone?{old:null,value:literal(alone[1])}:null;
+}
+export function explicitFileGoals(goal,inputs=[]){
+  const active=new Map();
+  for(const text of [goal,...inputs.filter(i=>!i.origin||i.origin==='user').map(i=>i.text)]){
+    for(const raw of String(text||'').split(/\r?\n/)){
+      let line=raw.trim();
+      const marked=CORRECTION_MARK.test(line);
+      if(marked)line=line.replace(CORRECTION_MARK,'');
+      const fix=correctionOf(line,marked);
+      // "note.txt 내용을 purple 말고 green으로 변경": read the line without the rejected value.
+      const stated=fix?.match?line.replace(fix.match,fix.raw):line;
+      const match=stated.match(GOAL_LINE);
+      if(match&&!GOAL_NEGATION.test(stated)){
+        const [,path,...values]=match;
+        if(path.split('/').includes('..'))continue;
+        active.set(path,{path,check:'contains',expected:values.find(Boolean)});
+        continue;
+      }
+      if(!fix?.value)continue;
+      const goals=[...active.values()];
+      const targets=fix.old?goals.filter(g=>g.expected.toLowerCase()===fix.old.toLowerCase()):goals.length===1?goals:[];
+      for(const g of targets)active.set(g.path,{...g,expected:fix.value});
+    }
+  }
+  return [...active.values()];
+}
+
+// ---------- Text tool-call protocol (models without native function calling) ----------
+const OPENERS=['<tool_call','<function=','[TOOL_CALLS]'];
+// Holds back any text from a possible call opener (and, for models without
+// native calls, from a code fence) so call syntax never reaches the visible answer.
+export function createToolTextFilter(emit,{fences=false}={}){
+  const openers=fences?[...OPENERS,'```']:OPENERS;
+  const longest=Math.max(...openers.map(o=>o.length));
+  let pending='',held='';
+  return {
+    push(chunk){
+      if(!chunk)return;
+      if(held){held+=chunk;return}
+      pending+=chunk;
+      let cut=-1;
+      for(const o of openers){const i=pending.indexOf(o);if(i!==-1&&(cut===-1||i<cut))cut=i}
+      if(cut!==-1){
+        if(cut>0)emit(pending.slice(0,cut));
+        held=pending.slice(cut);pending='';
+        return;
+      }
+      let keep=0;
+      for(let k=Math.min(longest-1,pending.length);k>0;k--){
+        if(openers.some(o=>o.startsWith(pending.slice(-k)))){keep=k;break}
+      }
+      if(pending.length>keep)emit(pending.slice(0,pending.length-keep));
+      pending=pending.slice(pending.length-keep);
+    },
+    // Text still withheld at the end of the response, to be parsed by the caller.
+    finish(){const rest=held+pending;held='';pending='';return rest},
+    get holding(){return Boolean(held)},
+  };
+}
+function balanced(text,start){
+  const open=text[start],close=open==='['?']':'}';
+  let depth=0,inString=false,escaped=false;
+  for(let i=start;i<text.length;i++){
+    const c=text[i];
+    if(inString){if(escaped)escaped=false;else if(c==='\\')escaped=true;else if(c==='"')inString=false;continue}
+    if(c==='"')inString=true;
+    else if(c===open)depth++;
+    else if(c===close&&--depth===0)return i+1;
+  }
+  return -1;
+}
+function callFrom(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))return null;
+  const fn=value.function&&typeof value.function==='object'?value.function:value;
+  const name=typeof fn.name==='string'?fn.name.trim():'';
+  if(!name)return null;
+  let args=fn.arguments??fn.parameters??fn.args??fn.input??{};
+  if(typeof args==='string'){try{args=parseToolArguments(args)}catch{return {name,raw:args}}}
+  return {name,arguments:args,raw:JSON.stringify(args)};
+}
+function jsonCalls(body){
+  const text=String(body||'').trim();
+  if(!text)return [];
+  let value;
+  try{value=parseToolArguments(text)}catch{
+    const at=text.search(/[[{]/);
+    const end=at===-1?-1:balanced(text,at);
+    if(end===-1)return null;
+    try{value=parseToolArguments(text.slice(at,end))}catch{return null}
+  }
+  const list=(Array.isArray(value)?value:[value]).map(callFrom);
+  return list.every(Boolean)?list:null;
+}
+// Parses Hermes/Qwen <tool_call>, <function=name>, Mistral [TOOL_CALLS] and
+// (with fences) ```json {"name","arguments"} blocks. Returns the remaining text.
+// fences=true is the text protocol (models without native calls): a malformed block comes back
+// as an error call so the model can correct it. fences=false is the fallback for function-calling
+// models: only a complete block that names an offered tool and sits outside code counts as a call.
+// Anything else (an answer that explains the <tool_call> format, an example in a code block or in
+// `inline code`) stays visible text, and the text comes back unchanged when no call was found.
+export function extractToolCalls(text,{names=null,fences=false}={}){
+  const source=String(text||'');
+  const calls=[],kept=[];
+  let at=0;
+  const known=n=>!names||names.has(n);
+  const strict=!fences;
+  const inCode=pos=>{
+    if(source[pos-1]==='`')return true;
+    let n=0;
+    for(let i=source.indexOf('```');i!==-1&&i<pos;i=source.indexOf('```',i+3))n++;
+    return n%2===1;
+  };
+  // Strict mode: keep the opener as text and scan on after it.
+  const skip=(rest,offset,len)=>{kept.push(rest.slice(0,offset+len));at+=offset+len};
+  while(at<source.length){
+    const rest=source.slice(at);
+    const hits=[
+      ['tag',rest.search(/<tool_call\b[^>]*>/i)],
+      ['function',rest.search(/<function=/i)],
+      ['mistral',rest.indexOf('[TOOL_CALLS]')],
+      ...(fences?[['fence',rest.indexOf('```')]]:[]),
+    ].filter(h=>h[1]!==-1).sort((a,b)=>a[1]-b[1]);
+    if(!hits.length){kept.push(rest);break}
+    const [kind,offset]=hits[0];
+    if(strict&&inCode(at+offset)){skip(rest,offset,1);continue}
+    const block=rest.slice(offset);
+    if(kind==='tag'){
+      const open=/^<tool_call\b[^>]*>/i.exec(block)[0];
+      const close=block.search(/<\/tool_call\s*>/i);
+      const body=close===-1?block.slice(open.length):block.slice(open.length,close);
+      const parsed=jsonCalls(body);
+      const end=close===-1?block.length:close+block.slice(close).indexOf('>')+1;
+      if(strict){
+        if(parsed&&close!==-1&&/^\s*[[{]/.test(body)&&parsed.every(c=>c.arguments&&known(c.name))){kept.push(rest.slice(0,offset));calls.push(...parsed);at+=offset+end}
+        else skip(rest,offset,open.length);
+        continue;
+      }
+      kept.push(rest.slice(0,offset));
+      if(parsed&&close!==-1)calls.push(...parsed);
+      else calls.push({name:parsed?.[0]?.name||'',raw:body.trim().slice(0,400),error:close===-1?'incomplete <tool_call> block':'invalid JSON in <tool_call>'});
+      at+=offset+end;
+    }else if(kind==='function'){
+      const head=/^<function=([\w.:-]+)\s*>?/i.exec(block);
+      const close=block.search(/<\/function\s*>/i);
+      const end=close===-1?block.length:close+block.slice(close).indexOf('>')+1;
+      if(!head){skip(rest,offset,10);continue}
+      const body=block.slice(head[0].length,close===-1?block.length:close);
+      const params=[...body.matchAll(/<parameter=([\w.-]+)\s*>([\s\S]*?)<\/parameter\s*>/gi)];
+      let args=null;
+      if(params.length)args=Object.fromEntries(params.map(([,k,v])=>{
+        const s=v.trim();
+        try{return [k,JSON.parse(s)]}catch{return [k,s]}
+      }));
+      else{try{args=parseToolArguments(body.trim()||'{}')}catch{args=null}}
+      const ok=args&&typeof args==='object'&&!Array.isArray(args)&&close!==-1;
+      if(strict){
+        if(ok&&known(head[1])){kept.push(rest.slice(0,offset));calls.push({name:head[1],arguments:args,raw:JSON.stringify(args)});at+=offset+end}
+        else skip(rest,offset,head[0].length);
+        continue;
+      }
+      kept.push(rest.slice(0,offset));
+      if(ok)calls.push({name:head[1],arguments:args,raw:JSON.stringify(args)});
+      else calls.push({name:head[1],raw:body.trim().slice(0,400),error:close===-1?'incomplete <function> block':'invalid arguments'});
+      at+=offset+end;
+    }else if(kind==='mistral'){
+      const start=block.indexOf('[',12);
+      const end=start===-1?-1:balanced(block,start);
+      const parsed=end===-1?null:jsonCalls(block.slice(start,end));
+      if(strict){
+        if(parsed?.length&&parsed.every(c=>c.arguments&&known(c.name))){kept.push(rest.slice(0,offset));calls.push(...parsed);at+=offset+end}
+        else skip(rest,offset,12);
+        continue;
+      }
+      kept.push(rest.slice(0,offset));
+      if(parsed)calls.push(...parsed);
+      else calls.push({name:'',raw:block.slice(12,412).trim(),error:'invalid [TOOL_CALLS] list'});
+      at+=offset+(end===-1?block.length:end);
+    }else{
+      kept.push(rest.slice(0,offset));
+      const close=block.indexOf('```',3);
+      if(close===-1){kept.push(block);at=source.length;break}
+      const whole=block.slice(0,close+3);
+      const body=whole.slice(3,-3).replace(/^[\w-]*[ \t]*\r?\n/,'');
+      const parsed=/^\s*[[{]/.test(body)?jsonCalls(body):null;
+      if(parsed?.length&&parsed.every(c=>c.arguments&&known(c.name)))calls.push(...parsed);
+      else kept.push(whole);
+      at+=offset+whole.length;
+    }
+  }
+  if(!calls.length)return {calls,text:source};
+  return {calls,text:kept.join('').replace(/\n{3,}/g,'\n\n').trim()};
+}
+
+export const outputTool = { type:'function', function:{
+  name:'read_output', description:'Retrieve a page of a long tool result from this run by output_id. Offset counts characters from zero.',
+  parameters:{ type:'object', required:['output_id'], properties:{
+    output_id:{type:'string'}, offset:{type:'integer',minimum:0}, limit:{type:'integer',minimum:1,maximum:28000}
+  }}
+}};
+
+export const MIN_OUTPUT_CAP=2000, MAX_OUTPUT_CAP=32000;
+const clampCap=n=>Math.max(MIN_OUTPUT_CAP,Math.min(MAX_OUTPUT_CAP,Math.floor(Number(n)||MAX_OUTPUT_CAP)));
+// `cap` follows the model's context window and the remaining input budget.
+export function outputPages() {
+  const cache = new Map();
+  let bytes = 0, cap = MAX_OUTPUT_CAP;
+  function keep(id, text) {
+    const size = Buffer.byteLength(text);
+    if (size > 8 * 1024 * 1024) return false;
+    if (cache.has(id)) { bytes -= Buffer.byteLength(cache.get(id)); cache.delete(id); }
+    while (cache.size && (bytes + size > 8 * 1024 * 1024 || cache.size >= 16)) {
+      const oldest = cache.keys().next().value;
+      bytes -= Buffer.byteLength(cache.get(oldest));
+      cache.delete(oldest);
+    }
+    bytes += size;
+    cache.set(id, text);
+    return true;
+  }
+  return {
+    get cap() { return cap; },
+    set cap(value) { cap = clampCap(value); },
+    keep,
+    has: id => cache.has(id),
+    send(id, text, limit = cap) {
+      const max = clampCap(limit);
+      if (text.length <= max) return text;
+      const retained = keep(id, text);
+      const head = Math.floor(max * 0.4625), tail = Math.floor(max * 0.5);
+      const hint = retained ? 'read_output output_id=' + id + ' offset=' + head + ' for omitted content.' : 'Use a narrower source range.';
+      return text.slice(0,head) + '\n[TRUNCATED: ' + text.length + ' characters. ' + hint + ' Last ' + tail + ' characters follow.]\n' + text.slice(-tail);
+    },
+    read({output_id, offset=0, limit=24000}) {
+      const t=cache.get(output_id);
+      if (!t) throw Error('Output unavailable or expired. Request a narrower range from the original source.');
+      if (offset>=t.length) throw Error('Offset exceeds result length.');
+      const size=Math.max(500,Math.min(limit,cap-400));
+      const end=Math.min(t.length,offset+size);
+      return {output:'['+offset+'..'+end+' of '+t.length+(end<t.length?', next offset='+end:'')+']\n'+t.slice(offset,end),
+        meta:{noEvidence:true,outputId:output_id}};
+    }
+  };
+}

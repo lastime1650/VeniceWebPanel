@@ -1,0 +1,68 @@
+/* 글래스 UI 시험판 — 페이지 배경과 판(패널)
+ *  Liquid Glass 의 맑은 유리는 뒤에 있는 것(색·그라데이션·글자)을 휘어 보여 준다 — 단색 빈 판 위에선 회색 알약으로만 보임 (문서 'Building a screen').
+ *  그래서 페이지 바탕에 큰 색 번짐을 깔고, 컴포넌트의 진한 단색 판은 반투명으로 바꿔 그 색이 비치게 한다 (panels.gen.css).
+ *  유리 엔진은 DOM 의 배경색·linear/radial 그라데이션·글자·인라인 SVG 를 본다 (그림자·::before·conic·필터는 못 봄) → 바탕은 그 안에서만 만든다. */
+@import './panels.gen.css';
+
+.glass-ui,
+.glass-ui body,
+.glass-ui #root {
+  background-color: #06070d;
+}
+
+/* 페이지 바탕: 고정된 색 번짐 (움직이지 않음 — 움직이면 유리가 옛 그림을 비춤) */
+.glass-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: #06070d;
+  background-image:
+    radial-gradient(42rem 30rem at 12% 8%, rgb(99 102 241 / 0.42), transparent 70%),
+    radial-gradient(36rem 28rem at 88% 14%, rgb(14 165 233 / 0.30), transparent 70%),
+    radial-gradient(44rem 34rem at 78% 92%, rgb(168 85 247 / 0.34), transparent 70%),
+    radial-gradient(30rem 24rem at 18% 88%, rgb(20 184 166 / 0.26), transparent 70%),
+    radial-gradient(26rem 20rem at 50% 50%, rgb(244 63 94 / 0.12), transparent 70%),
+    linear-gradient(180deg, #070812 0%, #05060b 100%);
+}
+/* 가는 격자 (유리 테두리에서 선이 휘는 게 보이게) */
+.glass-backdrop::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.035) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.035) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(ellipse at center, black 40%, transparent 85%);
+}
+
+.glass-shell {
+  position: relative;
+  z-index: 1;
+}
+
+/* 판: 젖빛 반투명 (레일·사이드바·서랍 등 — 컨트롤이 아닌 틀은 평범한 판, 유리는 컨트롤에만) */
+.glass-panel {
+  background-color: rgb(12 14 24 / 0.5);
+  border: 1px solid rgb(255 255 255 / 0.08);
+  backdrop-filter: blur(22px) saturate(150%);
+  -webkit-backdrop-filter: blur(22px) saturate(150%);
+}
+
+/* 대화 내역은 이미 흐려진 패널 위에 있다. 메시지마다 뒷면을 다시 합성하지 않는다. */
+.glass-ui [class*='bg-[#0']:not([data-glass-host], [data-chat-transcript] *),
+.glass-ui [class*='bg-[#1']:not([data-glass-host], [data-chat-transcript] *) {
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+}
+
+/* 글래스 UI 의 기본 강조색 (라이브러리 기본 파랑과 맞춤) */
+.glass-ui {
+  --glass-accent: #3291ff;
+}
+
+/* 스크롤바: 더 옅게 */
+.glass-ui ::-webkit-scrollbar-thumb {
+  background-color: rgb(255 255 255 / 0.12);
+}

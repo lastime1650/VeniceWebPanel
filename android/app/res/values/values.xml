@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">VeniceWeb Mobile Control</string>
+    <string name="service_name">VeniceWeb Mobile Control</string>
+    <string name="notes_name">VeniceWeb Mobile Control 알림 읽기</string>
+    <string name="service_summary">내 VeniceWeb 에이전트가 화면을 보고 조작해요</string>
+    <string name="service_about">연결해 둔 내 VeniceWeb 서버의 에이전트가 이 폰의 화면 내용을 읽고, 화면을 찍고, 누르기·넘기기·글 입력을 할 수 있게 해요. 앱에서 허용하면 파일을 주고받고 명령도 실행해요. 연결하지 않았거나 앱에서 연결을 끊으면 아무것도 보내지 않아요.</string>
+    <color name="canvas">#06070D</color>
+    <style name="Venice" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#818CF8</item>
+        <item name="android:windowBackground">@color/canvas</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+    <style name="Clear" parent="@android:style/Theme.Translucent.NoTitleBar">
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowDisablePreview">true</item>
+    </style>
+</resources>

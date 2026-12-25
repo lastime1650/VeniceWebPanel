@@ -1,0 +1,62 @@
+<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">
+<title>안내표지 21개소 · 지주와 판면 위치</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f4ef;font:15px/1.65 "Malgun Gothic",sans-serif;color:#172e32;word-break:keep-all}
+main{max-width:1110px;margin:auto;padding:25px 4vw 5em}
+header,nav,section,.row,.keys{display:flex;gap:10px;align-items:center}
+header{font-size:13px;border-bottom:1px solid #afbeb9;justify-content:space-between;padding-bottom:15px}
+a{color:#045f58;text-underline-offset:4px}a:hover{color:#8e3f00}
+h1{font-size:clamp(23px,3.5vw,36px);letter-spacing:-.04em;margin:18px 0 8px;line-height:1.3}
+p{margin:.4em 0 1.2em}nav{margin:18px 0}
+select,button{font:inherit;cursor:pointer;background:white;border:1px solid #9daea8;border-radius:5px;padding:8px 12px;min-width:0}
+select{flex:1}button:hover{background:#104a47;color:white}
+section{align-items:flex-start;gap:26px}
+figure{width:57%;margin:0}
+svg{display:block;width:100%;background:#f6edda;border:1px solid #c0c9c7;border-radius:8px}
+article{flex:1;min-width:0;overflow-wrap:anywhere}
+h2{font-size:22px;margin:0 0 6px;letter-spacing:-.03em}
+#photo{display:block;max-width:100%;height:190px;object-fit:contain;object-position:left;background:#eee;width:100%}
+#number,#subtitle,.small,figcaption{font-size:13px;color:#476363}
+#details{display:grid;grid-template-columns:1fr auto;gap:6px 12px;margin:15px 0;font-variant-numeric:tabular-nums}
+#details b{text-align:right;color:#184f4b}
+#foot{padding-top:16px;border-top:1px solid #b6c4c0;margin-top:24px}
+.keys{gap:6px 15px;flex-wrap:wrap;font-size:13px;margin:10px 0}
+.keys span:before{content:"";display:inline-block;vertical-align:middle;background:var(--c);border-radius:2px;width:14px;height:10px;margin-right:4px}
+@media(max-width:745px){section{flex-direction:column;gap:6px}figure,article{width:100%}nav{gap:5px}button,select{font-size:13px;padding:7px}main{padding-top:15px}#photo{height:166px}}
+</style>
+<main><header><a href="index.html">← 서울 3D 지도 비교</a><b id="number"></b></header>
+<h1>안내표지 지주와 판면의 위치</h1>
+<p>건물과 판면이 겹친 20곳과 약령시로의 반대 방향 표지 1곳입니다. 화살표는 운전자의 진행 방향이며, 굵은 선은 표지판 너비를 나타냅니다.</p>
+<nav><button id="prev" aria-label="이전 지점">←</button><select id="list" aria-label="안내표지 선택"></select><button id="next" aria-label="다음 지점">→</button></nav>
+<section><figure>
+<svg viewBox="0 0 560 560" role="img" aria-label="북쪽이 위인 변경 전후 위치도"><g id="ground" fill-rule="evenodd"></g><g fill="#fff"><rect x="503" y="12" width="40" height="65" rx="4"/><rect x="19" y="498" width="58" height="22" rx="2"/></g><g fill="#172e32" font-size="15" font-weight="700"><path d="M523 19l-9 27 9-5 9 5z"/><text x="517" y="67">N</text><text x="27" y="514">10 m</text></g></svg>
+<div class="keys"><span style="--c:#004fc2">수정 위치</span><span style="--c:#c75838">최초 위치</span><span style="--c:#783ca2">등록 주소</span><span style="--c:#51646c">건물</span><span style="--c:#9eafb7">차도</span><span style="--c:#c6e1cb">보도</span><span style="--c:#ffe050">중앙선</span></div>
+<figcaption>판면과 지주의 평면 투영입니다. 배경은 지도 도형이며, 지주와 판면이 표시된 위치는 모델 좌표입니다. 선 굵기와 점 크기는 시인성을 위해 확대했습니다. 고가도로와 지상의 차이는 별도 대조가 필요합니다.</figcaption>
+</figure>
+<article><h2 id="title"></h2><p id="subtitle"></p>
+<a id="open" target="_blank"><img id="photo" alt="국토교통부 설치 사진 원본"></a>
+<div class="small">국토교통부 보관 사진 · 선택하면 원본이 열립니다.</div>
+<div id="details"></div><p id="note" class="small"></p><a id="camera">같은 카메라로 전후 비교 ↗</a></article></section>
+<footer id="foot" class="small">도로표지 등록 주소는 실제 설치 지점에서 떨어져 있을 수 있습니다. 사진의 목적지·방향과 지도의 도로축, 차도·보도 경계에서 지주 위치를 추정했습니다. 보도 도형이 없는 세검정로9길은 도로 가장자리를 참고했습니다. 판면의 건물 이격은 기본 건물 외곽의 평면 기준입니다. 재질과 높이 검수는 <a href="review.md">검토 기록</a>에 있습니다. <a href="approaches.json">좌표</a> · <a href="clearance.json">건물 대조</a> · <a href="boundaries-final.json">중앙선 대조</a></footer></main>
+<script>
+const sites=__ROWS__,el=k=>document.getElementById(k);
+let i=0;
+for(const s of sites)el('list').add(new Option(String(s.number).padStart(2,'0')+'  '+s.approach,s.number));
+const pick=n=>location.hash=1+(n-1+sites.length)%sites.length;
+const meters=x=>x.toFixed(2)+' m';
+function show(){
+ i=sites.findIndex(s=>String(s.number)===location.hash.slice(1));if(i<0)i=0;
+ const s=sites[i];
+ el('list').value=s.number;el('ground').innerHTML=s.svg;el('number').textContent=s.number+' / '+sites.length;
+ el('title').textContent=s.approach;el('subtitle').textContent=s.id;
+ el('open').href=el('photo').src='../traffic/work/guide-ref/'+s.photo;
+ const pairs=[['판면 폭',meters(s.width)],['등록 주소와 지주 이격',meters(s.movement)],['판면과 건물 이격',meters(s.board)],['기초 위치',s.walk?'보도 안':'보도 자료 없음'],[s.source?'팔 끝과 중앙선 이격':'폭 기준 여유',meters(s.source?s.clearance:s.nominal)]];
+ el('details').replaceChildren();
+ for(const [k,v]of pairs)for(const [tag,t]of [['span',k],['b',v]]){const q=document.createElement(tag);q.textContent=t;el('details').append(q)}
+ el('note').textContent='지주 추정 좌표 '+s.postLat.toFixed(7)+', '+s.postLon.toFixed(7)+' · '+(s.source?'NGII '+s.source:'원본 중앙선을 판정하지 못한 구간입니다.');
+ el('camera').hidden=![2,7,10,16].includes(s.number);el('camera').href='index.html#approach-'+(s.number===2?'02':s.number)+'-0';
+}
+el('list').onchange=e=>pick(+e.target.value);el('prev').onclick=()=>pick(i);el('next').onclick=()=>pick(i+2);
+window.onhashchange=show;show();
+</script></html>

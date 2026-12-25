@@ -1,0 +1,22 @@
+<!doctype html>
+<!-- materials session 2026-12-15: VRM call stage in 'seoul' mode (SeoulWorld shared with the app) with ?mat default on.
+     window.__res = { errors, pbr: {total, ktx2, standIn, jpg}, newSets } after ~25 s of frames. Read by vrm-seoul.mjs. -->
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#888}#c{width:720px;height:720px}</style></head>
+<body><div id="c"></div><script type="module">
+const errors = []; const oe = console.error; console.error = (...a) => { errors.push(a.map(String).join(' ').slice(0, 300)); oe(...a); };
+window.addEventListener('error', (e) => errors.push('pageerror ' + e.message));
+window.addEventListener('unhandledrejection', (e) => errors.push('rejection ' + String(e.reason).slice(0, 300)));
+try {
+  const { VrmStage, DEFAULT_VRM_URL } = await import('/src/character/vrmStage.ts');
+  const stage = new VrmStage(document.getElementById('c'), () => ({ speech: null, userLevel: 0, userActive: false }));
+  await stage.load(DEFAULT_VRM_URL);
+  stage.setMode('seoul');
+  await new Promise((r) => setTimeout(r, 45000));
+  const NEW = /clean_asphalt_2k|square_concrete_pavers_2k|interlocking_concrete_pavers|forest_leaves_02|park_dirt|rubber_tiles|sand_01|brown_mud_dry|concrete_floor_02/;
+  const seen = new Set(), c = { total: 0, ktx2: 0, standIn: 0, jpg: 0 }, nw = new Set();
+  stage.scene.traverse((o) => { for (const m of [].concat(o.material || [])) for (const k of ['map', 'normalMap', 'roughnessMap', 'aoMap']) { const t = m?.[k]; if (!t || seen.has(t)) continue; seen.add(t);
+    const src = t.userData?.src || t.userData?.lazySrc || ''; if (!src.includes('/textures/pbr/')) continue; c.total++;
+    if (t.isCompressedTexture) c.ktx2++; else if (t.isDataTexture) c.standIn++; else c.jpg++; if (NEW.test(src)) nw.add(src.split('/')[3]); } });
+  window.__res = { errors, pbr: c, newSets: [...nw], mode: stage.mode, style: stage.style };
+} catch (e) { window.__res = { fatal: String(e?.stack || e).slice(0, 800), errors }; }
+</script></body></html>

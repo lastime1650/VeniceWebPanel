@@ -1,0 +1,127 @@
+"""A single SCG1 supplement for r15073106, issued after the base 519 tiles.
+The initial snapshot is immutable. Source filtering and coordinate quantisation
+are identical to garden-bake.py. All old and retained structures are checked.
+"""
+from importlib import import_module
+from pathlib import Path
+import gzip,hashlib,json,math,struct,sys
+import numpy as np,shapely as sh
+b=import_module('garden-bake')
+geo=b.geo
+from spatial import read
+from atomic_write import atomic_write_text,atomic_write_bytes
+root=geo.root
+manifest=Path('public/seoul-estate-garden')
+local=Path('src/character/world/seoul')
+key='-5_-11'
+src=root/'reconcile-imun.json'
+source=read(src)
+def ring(row):
+    return sh.Polygon(np.array(row['pts']).reshape(-1,2))
+def stamp():
+    return hashlib.sha256(src.read_bytes()).hexdigest()[:16]
+def unpack(raw):
+    _,i,j,n,k,m,p,t=struct.unpack_from('<4siiIIIII',raw)
+    assert (i,j)==(-5,-11)
+    edits=np.frombuffer(raw,'<u4',n*2,32).reshape(-1,2)[:,0]
+    rows=np.frombuffer(raw,'u1',k*8,32+8*n).reshape(-1,8)
+    pts=rows[:,:4].copy().view('<u2')*.1+[i*1000,j*1000]
+    xyz=np.frombuffer(raw,'<u2',m*6,32+8*n+8*k).reshape(-1,3,2)*.1+[i*1000,j*1000]
+    return edits,rows,pts,xyz
+def make():
+    site=sh.from_wkb(geo.osm.execute("select wkb from f where source='r15073106'").fetchone()[0])
+    assert site.within(sh.box(-4997,-10997,-4003,-10003))
+    geo.inputs.append(src)
+    geo.hidden,geo.new,_=geo.load_changes()
+    peer=read(root/'approach-rings.json')
+    reservations=[]
+    for row in peer.values():
+        for r in row['walk']+row['carr']:
+            g=sh.Polygon(np.array(r[0]).reshape(-1,2),[np.array(q).reshape(-1,2)for q in r[1:]])
+            if g.distance(site)<10:reservations.append(g)
+    # Refit the latest block outlines. Preserve the developer-spec entry
+    # reserves at ground level and the two surveyed garage entrance points.
+    cover=sh.union_all([ring(p) for p in source['buildings']])
+    originals=geo.current(key)[0]
+    physical=sh.union_all(originals.geometries[originals.query(site,predicate='intersects')])
+    drive=[];net=[]
+    for k,r,g,fid in geo.features(site.bounds):
+        if not g.intersects(site):continue
+        if k in ('drive','artery','entry'):
+            drive.append(g.buffer(r))
+        if k=='walkPaver':net.append(fid)
+    road=sh.union_all(drive)
+    b.fixed=sh.STRtree([*b.fixed.geometries,*reservations])
+    b.sites=[(4,'r15073106',True)]
+    b.parcels=sh.STRtree([site])
+    blob,report=b.bake(-5,-11)
+    raw=gzip.decompress(blob)
+    ix,plants,pts,xyz=unpack(raw)
+    token=hashlib.sha256(raw).hexdigest()[:12]
+    base=read(manifest/'index.json')['key']
+    old,oldplants,oldpts,oldxyz=unpack(gzip.decompress((manifest/base/(key+'.bin')).read_bytes()))
+    prior=sh.union_all(sh.polygons(oldxyz))
+    walks=sh.union_all(sh.polygons(xyz))
+    bounds=sh.points(pts)
+    radii=plants[:,5]*.05
+    report.update(key=token,source=stamp(),base=base,footprints=len(source['buildings']),
+      hidden=len(source['removed']),osm='r15073106',area=site.area,links=net,
+      oldVertexContact=len(np.intersect1d(ix,old)),oldPathContact=walks.intersection(prior).area,
+      pathM2=walks.area,pathTowers=walks.intersection(physical).area,
+      pathDrives=walks.intersection(road).area,pathNewStreet=walks.intersection(sh.union_all(reservations)).area,
+      plantTowers=int((sh.distance(bounds,physical)-radii<0).sum()),
+      plantStreet=int((sh.distance(bounds,road)-radii<0).sum()),
+      plantWalk=int((sh.distance(bounds,walks)-radii<0).sum()),
+      plantPreviousWalk=int((sh.distance(bounds,prior)-radii<0).sum()),
+      leastPlantToTower=round(float(np.min(sh.distance(bounds,physical)-radii)),3))
+    st,chm=b.treePts(key)
+    report['coveredCHM']=int(np.sum(sh.distance(sh.points(chm[:,:2]),cover)<chm[:,2]+.14))
+    report['clearCHM']=int(np.sum(sh.within(sh.points(chm[:,:2]),site)))-report['coveredCHM']
+    assert report['trees']>0 and report['shrubs']>0
+    assert report['oldVertexContact']==0
+    assert report['oldPathContact']+report['pathTowers']+report['pathDrives']+report['pathNewStreet']<.001,report
+    assert not (report['plantTowers']+report['plantStreet']+report['plantWalk']+report['plantPreviousWalk']),report
+    assert sh.within(bounds,site).all()
+    assert all(0<i%401<400 and 0<i//401<400 for i in ix)
+    atomic_write_bytes(root/'garden-ipark-stage.bin',blob)
+    atomic_write_text(root/'garden-ipark.json',json.dumps(report,indent=2))
+    print(report)
+def publish():
+    data=(root/'garden-ipark-stage.bin').read_bytes()
+    stats=read(root/'garden-ipark.json')
+    assert stamp()==stats['source']
+    assert hashlib.sha256(gzip.decompress(data)).hexdigest()[:12]==stats['key']
+    assert stats['base']==read(manifest/'index.json')['key']
+    path='ipark-'+stats['key']+'.bin'
+    atomic_write_bytes(manifest/path,data)
+    mask(path)
+    print(path,len(data))
+def mask(path):
+    body='// Generated by garden-ipark.py using the verified estate footprints.\n'
+    body+='export const iparkFile='+json.dumps(path)+';\n'
+    body+='export const iparkStructures:number[][]='+json.dumps([r['pts']for r in source['buildings']],separators=(',',':'))+';\n'
+    atomic_write_text(local/'estateGardenIparkData.ts',body)
+def recheck():
+    stats=read(root/'garden-ipark.json')
+    path='ipark-'+stats['key']+'.bin'
+    raw=gzip.decompress((manifest/path).read_bytes())
+    assert hashlib.sha256(raw).hexdigest()[:12]==stats['key']
+    _,plants,pts,xyz=unpack(raw)
+    points=sh.points(pts)
+    paths=sh.polygons(xyz)
+    footprints=[ring(r)for r in source['buildings']]
+    corrected=sh.union_all(footprints)
+    contact=sh.distance(points,corrected)-plants[:,5]*.05
+    distWalk=sh.distance(paths,corrected)
+    assert np.min(contact)>.14 and np.min(distWalk)>.1
+    _,chm=b.treePts(key)
+    report=dict(key=stats['key'],previous=stats['source'],current=stamp(),structures=len(footprints),
+      clearanceM=float(np.min(contact)),walkClearanceM=float(np.min(distWalk)),
+      coveredCHM=int(np.sum(sh.distance(sh.points(chm[:,:2]),corrected)<chm[:,2]+.14)))
+    atomic_write_text(root/'garden-ipark-review.json',json.dumps(report,indent=2))
+    mask(path)
+    print(report)
+if __name__=='__main__':
+    if '--publish' in sys.argv:publish()
+    elif '--recheck' in sys.argv:recheck()
+    else:make()

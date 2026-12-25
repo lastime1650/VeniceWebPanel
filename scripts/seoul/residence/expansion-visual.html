@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서울 신축 단지 도형 대조</title>
+<style>
+:root{font:15px/1.56 system-ui,"Malgun Gothic",sans-serif;color:#102a3d;background:#eef3f6}
+*{box-sizing:border-box}body{max-width:1720px;padding:20px;margin:auto}
+h1{margin:0 0 4px;font-size:26px}h2{font-size:17px;margin:.3em 0}p{margin:.46em 0}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:18px}
+article,nav{background:white;padding:16px;border:1px solid #cfdde5;border-radius:10px}
+nav,footer{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin:16px 0}
+button,select{font:inherit;min-height:36px;background:white;border:1px solid #9bb0bc;padding:3px 8px;border-radius:6px;max-width:100%}
+button{cursor:pointer}a{color:#135975}button.active{color:#fff;background:#103b50}
+#scene{width:100%;background:#182631;display:block}
+#key{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}#key span{border-left:5px solid;padding-left:4px}
+#shots{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0}#photo{width:100%;display:block}
+#photo[hidden]{display:none}#stats,#caption,small{color:#476579;font-size:14px}
+#projection{display:grid;gap:4px}#projection div{font-size:13px;display:grid;grid-template-columns:120px 1fr;align-items:center}
+#projection span{display:block;background:#e3eef2;height:10px}#projection i{display:block;background:#2279a2;height:10px}
+#notes{padding:9px 12px;background:#f0f5f7;border-radius:5px}
+@media(max-width:870px){body{padding:10px}main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header><h1>서울 신축 단지 도형 대조</h1>
+<p id="stats"></p></header>
+<nav>
+<label>단지 <select id="site"></select></label>
+<label>촬영점 <select id="point"></select></label>
+<label><input type="checkbox" id="old"> 구 필지 보기</label>
+<label><input type="checkbox" id="names" checked> 동 번호</label>
+<label><input type="checkbox" id="aerial" checked> 항공 배경</label>
+</nav>
+<main>
+<article><h2 id="mapname"></h2>
+<div id="key"></div>
+<svg id="scene" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="지리 참조 항공도와 신축동, 구 건물 외곽"></svg>
+<p id="caption"></p>
+<small>위쪽은 EPSG 5179 격자 북쪽입니다. 스마트서울맵 항공 원자료의 촬영일은 확인되지 않았습니다. 보라색 동은 미터 높이를 추정했습니다. 밝은 회색 점선은 미반영입니다.</small></article>
+<article>
+<h2 id="place"></h2>
+<p id="notes"></p>
+<div id="shots"></div>
+<a id="full"><img id="photo" alt="네이버 거리뷰 참고 사진" hidden></a>
+<p id="date"></p>
+<div id="projection"></div>
+<p><small>사진을 누르면 원본을 엽니다. 아래 막대는 수평 카메라로 본 평면 외곽의 예상 좌우 범위입니다. 가림이나 지형, 외벽 단차가 있으면 실제 보이는 폭과 다릅니다. 상향 사진은 참고용입니다.</small></p>
+</article></main>
+<footer>
+<a href="expansion-review.md">자료와 한계</a><a href="expansion-observations.json">방위 및 측정치</a>
+<a href="expansion-corrections.json">원본과 정정 기록</a><a href="expansion-qa.json">기하 검사</a>
+<a href="expansion-runtime.json">청크 검사</a></footer>
+<script>
+const {maps,captures,metrics}=__DATA__;
+const el=id=>document.getElementById(id),panel=el('scene');
+const colors={new:'#00eed0',update:'#56b9ff',estimate:'#c78afa',old:'#ff755f',hold:'#dee4e8'};
+const labels={new:'추가',update:'속성 정정',estimate:'높이 추정',old:'구 건물',hold:'보류'};
+for(const [type,title] of Object.entries(labels)){
+ const key=document.createElement('span');key.style.borderColor=colors[type];key.textContent=title;el('key').append(key);
+}
+for(const s of Object.keys(maps))el('site').add(new Option(s,s));
+el('stats').textContent=metrics.panels+'개 위치와 유효 촬영점 '+metrics.available+'곳 및 '+metrics.frames+'개 방향 사진을 대조합니다.';
+let shot=0;
+function map(){
+ const name=el('site').value,p=maps[name],w=p.width,n=el('point').value;
+ const shotData=captures[n]?.shots?.[shot];const rows=p.buildings;
+ const active=rows.filter(r=>r.type!=='old'&&r.type!=='hold').length;
+ panel.setAttribute('viewBox','0 0 '+w+' '+w);
+ el('mapname').textContent=name;
+ el('caption').textContent='반영 '+active+'동 · 구 필지 '+rows.filter(r=>r.type==='old').length+'개 · 항공 타일 '+p.tiles.length+'개 · 주변 미수록 '+p.missing+'개';
+ let out=el('aerial').checked?p.tiles.map(([k,x,y])=>'<image href="../satellite/rapid/13/'+k+'.png" x="'+x+'" y="'+y+'" width="256" height="256"/>').join(''):'';
+ for(const r of rows){
+  if(r.type==='old'&&!el('old').checked)continue;
+  const c=colors[r.type];const dash=['old','hold'].includes(r.type)?'stroke-dasharray="6 4"':'';
+  const title=[labels[r.type],r.dong?r.dong+'동':'',r.fl?r.fl+'층':'',r.height?r.height+'m':''].filter(Boolean).join(' ');
+  out+='<polygon points="'+r.pts.join(' ')+'" stroke="'+c+'" stroke-width="2.4" fill="'+c+'" fill-opacity=".16" '+dash+'><title>'+title+'</title></polygon>';
+ }
+ if(el('names').checked)for(const r of rows)if(r.type!=='old'){
+  const [x,y]=r.label;
+  out+='<text x="'+x+'" y="'+y+'" text-anchor="middle" dominant-baseline="middle" font-weight="bold" font-size="'+w*.019+'" stroke="#1c2933" fill="white" stroke-width="4" paint-order="stroke">'+(r.dong||'부속')+'</text>';
+ }
+ for(const [i,[x,y]] of Object.entries(p.points)){
+  const selected=i===n,c=selected?'#f3d141':'#fdfeff';
+  if(selected&&shotData)out+='<path transform="translate('+x+' '+y+') rotate('+(shotData.pan+p.gridAngle)+')" d="M0 0 L-154 -112.7 A191 191 0 0 1 154 -112.7Z" fill="#ffd453" fill-opacity=".16" stroke="#f8da60" stroke-width="2"/>';
+  out+='<circle cx="'+x+'" cy="'+y+'" r="13" fill="'+c+'" stroke="black"/><text x="'+x+'" y="'+(y+5)+'" font-size="14" text-anchor="middle" fill="#152934">'+i+'</text>';
+ }
+ panel.innerHTML=out+'<path d="M20 '+(w-24)+'h100" stroke="white" stroke-width="5"/><text x="20" y="'+(w-36)+'" fill="white" font-size="18" stroke="black" stroke-width="3" paint-order="stroke">50 m</text>';
+}
+function photo(){
+ const i=el('point').value,r=captures[i],frame=r?.shots?.[shot];
+ el('notes').textContent=r?.notes||'현장 촬영이 없는 지역은 지도와 건축물대장을 대조했습니다.';
+ el('place').textContent=r?r.plan.gu+' · '+r.plan.site:'등록 정보 대조';
+ el('photo').hidden=!frame;
+ el('date').textContent=frame?r.date+' · 계획 위치 차이 '+r.plannedOffset+'m · 방위 '+frame.pan+'° · 상향 '+frame.tilt+'°':'';
+ el('projection').replaceChildren();el('shots').replaceChildren();
+ if(frame){
+  const src='../roadview/residence/'+r.id+'/'+frame.file;
+  el('full').href=src;el('photo').src=src;
+  r.shots.forEach((s,j)=>{
+   const b=document.createElement('button');b.className=j===shot?'active':'';
+   b.textContent=(s.tilt?'↗ ':'')+Math.round((s.pan+360)%360)+'°';b.onclick=()=>{shot=j;photo()};el('shots').append(b);
+  });
+  for(const b of frame.projected.slice(0,8)){
+   const div=document.createElement('div');div.textContent=(b.dong?b.dong+'동':'부속')+' · '+b.nearest.toFixed(1)+'m';
+   const x=Math.max(0,b.x[0]??0),y=Math.min(1400,b.x[1]??1400);
+   const bar=document.createElement('span'),range=document.createElement('i');
+   range.style.width=(y-x)/14+'%';range.style.marginLeft=x/14+'%';bar.append(range);div.append(bar);el('projection').append(div);
+  }
+ }
+ map();
+}
+function select(){
+ const input=el('point');input.replaceChildren();
+ for(const i of Object.keys(maps[el('site').value].points))input.add(new Option(i+(captures[i]?.shots?'':' · 미확보'),i));
+ const first=[...input.options].find(o=>captures[o.value]?.shots);
+ if(first)input.value=first.value;
+ if(!input.options.length)input.add(new Option('지도만',''));
+ shot=0;photo();
+}
+el('site').onchange=select;el('point').onchange=()=>{shot=0;photo()};
+for(const id of ['old','names','aerial'])el(id).onchange=map;
+select();
+</script>
+</body>
+</html>

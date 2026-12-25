@@ -1,0 +1,7 @@
+{
+  // 글래스 UI 시험판 타입 검사: src/glass/ 를 src/ 위에 겹쳐 봄 (rootDirs — 상대 경로 import 가 두 폴더를 한 폴더처럼 풂)
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDirs": ["./src", "./src/glass"] },
+  "include": ["src/glass", "src/components/liquid-glass"],
+  "exclude": []
+}

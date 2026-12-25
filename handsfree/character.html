@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VeniceWeb 캐릭터</title>
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; }
+      canvas { display: block; position: fixed; inset: 0; touch-action: none; -webkit-mask-image: linear-gradient(#000 88%, transparent); mask-image: linear-gradient(#000 88%, transparent); }
+      #note { position: fixed; left: 8px; right: 8px; top: 40%; padding: 8px 10px; border-radius: 12px; background: rgba(20, 24, 41, .9); color: #e2e8f0; font: 12px/1.45 system-ui, sans-serif; text-align: center; }
+      #note:empty { display: none; }
+    </style>
+  </head>
+  <body>
+    <div id="note" role="status">캐릭터를 불러오는 중</div>
+    <script type="module" src="/src/handsfree/character.ts"></script>
+  </body>
+</html>

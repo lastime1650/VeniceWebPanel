@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>서울 교통시설 · 재질 비교</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;font:15px/1.6 "Malgun Gothic",sans-serif;--yellow:#f4c25b;--muted:#abb3bc;--rule:#37414d}
+body{background:#12181f;color:#f5f6f8;margin:0}
+main{width:min(1300px,94vw);margin:24px auto 54px}
+a{color:#e4e9f1;text-underline-offset:4px}header,.row,nav,.foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px}
+header{border-bottom:1px solid var(--rule);padding-bottom:14px;font-size:13px}
+header strong{color:var(--yellow);letter-spacing:.12em}header a{margin-left:14px}
+h1{font-size:clamp(24px,3.2vw,34px);letter-spacing:-.05em;margin:16px 0}
+small,p,.foot{color:var(--muted)}p{margin:0 0 16px}
+button,select,.foot a{font:inherit;background:#202934;border:1px solid #3e4854;color:inherit;padding:8px 13px;border-radius:6px;cursor:pointer}
+button:hover,button[aria-pressed=true]{border-color:var(--yellow);color:var(--yellow)}
+nav{margin:0 0 12px}
+.tools{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#pair{position:relative;background:#080b0f;aspect-ratio:1280/760;overflow:hidden;isolation:isolate;--cut:50%;--origin:50% 50%;border-radius:7px}
+#pair img{position:absolute;inset:0;width:100%;height:100%;transform-origin:var(--origin);pointer-events:none}
+#old{clip-path:inset(0 calc(100% - var(--cut)) 0 0);position:absolute;inset:0}
+.zoom img{transform:scale(2.5)}
+#bar{position:absolute;top:0;bottom:0;width:2px;background:white;left:var(--cut);translate:-1px}
+#bar span{position:absolute;top:50%;left:1px;translate:-50% -50%;width:38px;height:38px;text-align:center;font:23px/38px Arial;background:white;color:#12181f;border-radius:50%}
+#pair input{position:absolute;inset:0;margin:0;width:100%;height:100%;cursor:ew-resize;opacity:0}
+#pair:focus-within{outline:2px solid var(--yellow)}#pair b{position:absolute;top:10px;font-size:12px;background:#10151bd9;padding:4px 10px;border-radius:4px}
+#left{left:12px}#right{right:12px;color:var(--yellow)}.foot{margin:12px 0}.foot a{padding:4px 11px;font-size:14px;text-decoration:none}
+#frames{display:flex;overflow:auto;gap:10px;margin-top:15px;padding-bottom:10px}
+#frames button{min-width:141px;padding:4px;font-size:13px;text-align:left;white-space:nowrap}
+#frames img{width:100%;display:block;aspect-ratio:1280/760;border-radius:4px;margin-bottom:3px}
+h2{border-top:1px solid var(--rule);margin-top:26px;padding-top:22px;font-size:21px}
+.studio{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr));gap:14px}
+figure{margin:0}figure img{width:100%;border-radius:8px;aspect-ratio:720/460;display:block}figcaption{padding-top:4px;color:var(--muted)}
+#sources{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px}
+#sources img{width:100%;aspect-ratio:1;display:block;border-radius:7px;margin-bottom:7px}#sources small{display:block}#sources a{font-weight:bold}#sources span{display:block;font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+@media(max-width:670px){:root{font-size:13px}nav{gap:7px}button,select{padding:7px 9px}#site{max-width:61vw}header a{margin-left:5px}main{margin-top:14px}#sources{grid-template-columns:1fr 1fr}#frames button{min-width:115px}}
+</style>
+<main>
+<header><strong>SEOUL &nbsp; / &nbsp; 교통시설</strong><div><a href="review.md">검수 기록</a><a href="../traffic/index.html">도안·배치</a><a href="summary.json">측정값</a></div></header>
+<div class="row"><h1>사진 기반 표면 비교</h1><small>17지점 · 34시점 · 흐림 · WebGL</small></div>
+<nav>
+<div class="tools"><button id="prev" aria-label="이전 지점">←</button><select id="site" aria-label="지점"></select><button id="next" aria-label="다음 지점">→</button></div>
+<div class="tools"><button id="near">근접</button><button id="walk">보행</button><button id="zoom" aria-pressed="false">2.5배 확대</button><select id="build" aria-label="비교 버전"><option value="dist">배포본</option><option value="final">개발본</option></select></div>
+</nav>
+<div id="pair">
+<img id="after" alt="적용 후 장면"><div id="old"><img id="before" alt="적용 전 장면"></div>
+<b id="left">적용 전</b><b id="right">배포본</b><div id="bar"><span>↔</span></div>
+<input type="range" min="0" max="100" value="50" id="cut" aria-label="변경 전후 경계">
+</div>
+<div class="foot"><span>경계선을 움직여 비교하세요. 확대하면 마우스 위치를 따라갑니다.</span><div class="tools"><a id="original" target="_blank">이전 원본 ↗</a><a id="full" target="_blank">적용 원본 ↗</a></div></div>
+<div id="frames"></div>
+<p id="poleNote" hidden>이 지점은 카메라형입니다. 기존 근접 시점은 등기구 높이를 향해 상부가 비어 있습니다. 실제 지도에서는 보행 시점으로, 부품은 아래 카메라형 스마트폴 비교로 확인하세요.</p>
+<h2>같은 조명에서 본 시설물</h2>
+<p>변경 전 소스와 현재 소스로 동일한 부품을 조립했습니다. 조명형과 카메라형 스마트폴의 상부는 따로 확대했습니다. 이동식 장비도 포함하며, 이 비교는 실제 배치 여부를 나타내지 않습니다.</p>
+<nav><select id="models" aria-label="시설물 모델"></select><small>모델 비교 · 동일한 조명과 시선</small></nav>
+<div class="studio"><figure><img id="past" alt="재질 적용 전 모델"><figcaption>적용 전</figcaption></figure>
+<figure><img id="now" alt="재질 적용 후 모델"><figcaption>적용 후</figcaption></figure></div>
+<h2>재질별 촬영 자료</h2>
+<p>무늬는 아래의 Poly Haven 원본 중 필요한 부분을 골라 색을 중립화했습니다. 이미지 아래 링크에서 원본을 볼 수 있습니다. 유리와 렌즈에는 플라스틱의 미세한 요철과 광택 변화만 약하게 적용했습니다.</p>
+<div id="sources"></div>
+<h2>검사 범위</h2>
+<p id="status"></p>
+<p>표지 도안, 점등 무늬, 노선명과 점자블록의 돌기는 별도로 유지했습니다. 촬영 자료는 표면 특성에 쓰였으며 개별 시설의 실제 흠집이나 경년 변화를 인증하지 않습니다. 추가 거리뷰 촬영은 진행하지 않았습니다.</p>
+</main>
+<script>
+const data=/*RESULT*/null;
+const el=id=>document.getElementById(id),{sites}=data;
+const selected=sites.findIndex(s=>s.id===decodeURIComponent(location.hash.slice(1)));
+let i=selected>=0?selected:0,j=0;
+function show(){
+ const key=sites[i].id+'-'+j+'.png',b=el('build').value;
+ el('poleNote').hidden=sites[i].kind!=='smartPole';
+ el('site').value=i;el('before').src=el('original').href='before/'+key;el('after').src=el('full').href=b+'/'+key;
+ el('right').textContent=b==='final'?'개발본':'배포본';
+ for(const [k,v]of [['near',!j],['walk',!!j]])el(k).setAttribute('aria-pressed',v);
+ for(const [n,item]of Array.from(el('frames').children).entries())item.setAttribute('aria-pressed',i===n);
+ const thumb=el('frames').children[i];el('frames').scrollLeft+=thumb.getBoundingClientRect().left-el('frames').getBoundingClientRect().left-10;
+}
+for(const [n,s]of sites.entries()){
+ el('site').add(new Option((n+1)+' / '+sites.length+'  '+s.label,n));
+ const item=document.createElement('button'),img=new Image();img.src='dist/'+s.id+(s.kind==='smartPole'?'-1.png':'-0.png');img.alt='';item.append(img,s.label);
+ item.onclick=()=>{i=n;show()};el('frames').append(item);
+}
+el('site').onchange=e=>{i=+e.target.value;show()};el('build').onchange=show;
+el('prev').onclick=()=>{i=(i+sites.length-1)%sites.length;show()};el('next').onclick=()=>{i=(i+1)%sites.length;show()};
+el('near').onclick=()=>{j=0;show()};el('walk').onclick=()=>{j=1;show()};
+el('zoom').onclick=()=>el('zoom').setAttribute('aria-pressed',el('pair').classList.toggle('zoom'));
+el('cut').oninput=e=>el('pair').style.setProperty('--cut',e.target.value+'%');
+el('pair').onpointermove=e=>{if(e.buttons)return;const r=el('pair').getBoundingClientRect();el('pair').style.setProperty('--origin',(e.clientX-r.left)/r.width*100+'% '+(e.clientY-r.top)/r.height*100+'%')};
+for(const [id,pair]of Object.entries(data.studio))el('models').add(new Option(pair.final.label,id));
+el('models').onchange=()=>{
+ const id=el('models').value;
+ el('past').src='studio/'+id+'-before.png';el('now').src='studio/'+id+'-final.png';
+};
+el('models').onchange();
+const captions={blue_metal_plate:'강판·도장·표지',metal_plate_02:'주철·배수구',weathered_pvc_tank:'수지·광학 표면',rubber_tiles:'고무·교좌장치',concrete_wall_008:'콘크리트',rough_linen:'그늘막 직물',oak_veneer_01:'목재'};
+for(const [id,s]of Object.entries(data.sources)){
+ const item=document.createElement('div'),img=new Image(),link=document.createElement('a'),name=document.createElement('span');
+ img.src='../../public/seoul-traffic-photo/v1/'+id+'/diff.jpg';img.alt=id;
+ link.href=s.page;link.target='_blank';link.rel='noopener';link.textContent=captions[id]+' ↗';name.textContent=id;
+ item.append(img,link,name);el('sources').append(item);
+}
+const d=data.summary.dist;
+el('status').textContent='개발본과 배포본 각 34시점에서 화면 주위에 불러온 시설을 검사했습니다. 배포본에서 검사한 메시와 재질 조합은 중복 포함 '+d.photo.groups.toLocaleString('ko-KR')+'건입니다. 별도 검사에서는 GLB 49개와 표지 도안 131종, 설비 24종을 대조했습니다.';
+show();
+</script>
+</html>

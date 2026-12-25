@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>VRM 리깅 스튜디오 · three.js</title>
+<link rel="stylesheet" href="studio.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/",
+    "@pixiv/three-vrm": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm@3.6.1/lib/three-vrm.module.min.js",
+    "@pixiv/three-vrm-animation": "https://cdn.jsdelivr.net/npm/@pixiv/three-vrm-animation@3.6.1/lib/three-vrm-animation.module.min.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="viewport">
+  <div id="status">모델 불러오는 중…</div>
+  <div id="hint">관절 점 클릭 → 선택 · 회전 기즈모 드래그 · 우측 패널에서 0.1° 단위 조정 · .vrm / .vrma / .json 파일 끌어다 놓기</div>
+  <div id="drop">.vrm (모델) · .vrma (애니메이션) · .json (키프레임) 놓기</div>
+</div>
+
+<aside id="panel">
+  <nav id="tabs">
+    <button data-tab="bones" class="on">관절</button>
+    <button data-tab="expr">표정</button>
+    <button data-tab="morph">모프</button>
+    <button data-tab="extra">보조 본</button>
+    <button data-tab="gaze">시선</button>
+    <button data-tab="view">보기</button>
+  </nav>
+
+  <section id="tab-bones" class="tab on">
+    <div id="boneEditor" class="editor"></div>
+    <div class="tools">
+      <button id="mirrorLR">왼→오른 대칭 복사</button>
+      <button id="mirrorRL">오른→왼 대칭 복사</button>
+      <button id="armsDown">팔 내린 기본 자세</button>
+      <button id="resetPose">T포즈로 초기화</button>
+    </div>
+    <div id="boneList"></div>
+  </section>
+
+  <section id="tab-expr" class="tab">
+    <label class="chk"><input type="checkbox" id="autoBlink" checked /> 자동 눈 깜빡임 (수동 blink 값과 합산)</label>
+    <div class="tools"><button id="resetExpr">표정 전부 0으로</button></div>
+    <div id="exprList"></div>
+  </section>
+
+  <section id="tab-morph" class="tab">
+    <p class="note">모델의 모든 블렌드셰이프(모프 타깃)를 직접 조정합니다. 표정 값 위에 더해집니다.</p>
+    <input id="morphSearch" type="search" placeholder="모프 이름 검색 (예: Fcl_EYE, MTH)" />
+    <div class="tools"><button id="resetMorph">모프 전부 0으로</button></div>
+    <div id="morphList"></div>
+  </section>
+
+  <section id="tab-extra" class="tab">
+    <p class="note">머리카락·치마·장신구 등 휴머노이드 외 모든 본. 물리/컨스트레인트 결과 위에 회전 오프셋을 더합니다.</p>
+    <label class="chk"><input type="checkbox" id="physics" checked /> 스프링 본 물리 (머리카락·옷 흔들림)</label>
+    <div id="extraEditor" class="editor"></div>
+    <input id="extraSearch" type="search" placeholder="본 이름 검색" />
+    <div id="extraList"></div>
+  </section>
+
+  <section id="tab-gaze" class="tab">
+    <div class="radios" id="gazeMode">
+      <label><input type="radio" name="gaze" value="mouse" checked /> 마우스 따라가기</label>
+      <label><input type="radio" name="gaze" value="camera" /> 카메라 보기</label>
+      <label><input type="radio" name="gaze" value="manual" /> 수동 (각도)</label>
+      <label><input type="radio" name="gaze" value="off" /> 끄기 (눈 관절 직접)</label>
+    </div>
+    <div id="gazeEditor" class="editor"></div>
+  </section>
+
+  <section id="tab-view" class="tab">
+    <label class="chk"><input type="checkbox" id="showJoints" checked /> 관절 점 표시</label>
+    <label class="chk"><input type="checkbox" id="showFingers" checked /> 손가락 관절 점 표시</label>
+    <label class="chk"><input type="checkbox" id="showGizmo" checked /> 회전 기즈모</label>
+    <label class="chk"><input type="checkbox" id="gizmoWorld" /> 기즈모 월드 좌표계</label>
+    <div class="tools">
+      <button id="camFace">얼굴 클로즈업</button>
+      <button id="camBody">전신</button>
+      <button id="camHand">오른손</button>
+    </div>
+    <div class="tools">
+      <button id="loadSampleVrma">샘플 VRMA 모션 재생</button>
+      <button id="stopVrma">VRMA 정지</button>
+      <button id="bakeVrma">VRMA → 키프레임으로 굽기</button>
+    </div>
+    <p class="note" id="modelInfo"></p>
+  </section>
+</aside>
+
+<footer id="timeline">
+  <div class="tl-row">
+    <button id="play" title="재생/정지 (Space)">▶</button>
+    <span id="timeLabel">0.00 / 3.00s</span>
+    <button id="addKey" title="현재 시간에 키 추가/덮어쓰기 (K)">◆ 키 저장</button>
+    <button id="delKey">키 삭제</button>
+    <button id="prevKey">◀◆</button>
+    <button id="nextKey">◆▶</button>
+    <label>길이 <input id="duration" type="number" min="0.1" step="0.1" value="3" />s</label>
+    <label><input id="loop" type="checkbox" checked /> 반복</label>
+    <label>보간 <select id="ease"><option value="smooth">부드럽게</option><option value="linear">선형</option><option value="step">계단</option></select></label>
+    <label>프리셋 <select id="preset">
+      <option value="">— 선택 —</option>
+      <option value="idle">대기 (숨쉬기)</option>
+      <option value="wave">손 흔들기</option>
+      <option value="nod">고개 끄덕</option>
+      <option value="wink">윙크</option>
+      <option value="talk">말하기 (입모양)</option>
+    </select></label>
+    <button id="clearKeys">키 전부 삭제</button>
+    <button id="exportJson">JSON 저장</button>
+  </div>
+  <div id="track"><input id="scrub" type="range" min="0" max="3" step="0.01" value="0" /><div id="keys"></div></div>
+</footer>
+
+<script type="module" src="studio.js"></script>
+</body>
+</html>

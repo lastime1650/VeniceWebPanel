@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>서울 공동주택 좌표 재대조 | 604건</title>
+<style>
+:root{font:15px/1.6 -apple-system,BlinkMacSystemFont,"Malgun Gothic",sans-serif;color:#193038;background:#f5f6f4}
+*{box-sizing:border-box}body{margin:0 auto;padding:24px;max-width:1450px}a{color:#106150}
+h1{font-size:1.55rem;margin:.2em 0;letter-spacing:-.03em}h2{font-size:1.2rem;margin:.4em 0}
+header,section,aside{background:#fff;border:1px solid #dae1df;border-radius:10px;padding:16px 19px}
+header{border-top:4px solid #126e5e}header p{margin:.3em 0}strong{color:#0a6456}
+main{display:grid;gap:14px;grid-template-columns:minmax(295px,31%) minmax(0,1fr);margin-top:14px}
+small,.hint,dt{font-size:.85rem;color:#556b6d}input,select,button{font:inherit;padding:.4rem .6rem;border:1px solid #c1cfca;border-radius:6px;background:white;color:inherit}
+input[type=search]{width:100%}.line{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;margin:.5rem 0}
+button,select{cursor:pointer}button:hover{background:#edf5f1}#list{max-height:70vh;overflow:auto}
+#list button{display:block;text-align:left;width:100%;border-radius:0;border-width:0 0 1px;border-color:#e9eeea;padding:.6rem}
+#list button[aria-current=true]{background:#e0f2ec;border-left:4px solid #0f715c}#list small{display:block}
+svg{width:100%;max-height:55vh;display:block;background:#e8edeb;border:1px solid #d0d5d4;border-radius:6px}
+svg[hidden],[hidden]{display:none}polygon{vector-effect:non-scaling-stroke;stroke-width:2;fill-opacity:.14;stroke-linejoin:round}
+.target{stroke:#fff259;stroke-width:3;fill:#ffe100;fill-opacity:.27}.updated{stroke:#5ef6dc;fill:#5ef6dc}.added{stroke:#87c9ff;fill:#6294fe}
+.retired{stroke:#ff7474;fill:#fc5966;stroke-dasharray:5 3}.merged{stroke:#e6a0ff;fill:none;stroke-dasharray:8 5}
+dl{display:grid;grid-template-columns:155px 1fr;gap:.2em .7em}dd{margin:0;font-variant-numeric:tabular-nums}
+input[type=range]{max-width:112px}.signal{font-weight:700;display:inline-block;border-bottom:4px solid;margin-right:12px}
+@media(max-width:780px){body{padding:8px}main{grid-template-columns:1fr}#list{max-height:26vh}h1{font-size:1.25rem}section,aside{padding:12px}dl{grid-template-columns:90px 1fr}}
+</style>
+<header>
+<small>서울 3D 지도 · 2020년 이후 사용승인 공동주택 · 좌표 미확정 원장</small>
+<h1>604개 대장과 지형도 외곽 대조</h1>
+<p><strong>기존 행 정정 207건 · 새 행 14건</strong>　선행 반영·일치 24건　보류 359건　별도 가림 27행</p>
+<p class="hint">이 표는 좌표 미확정 604건의 직접 대조 단계에 한정합니다. 다른 단계의 후속 정정은 별도 집계합니다.
+<a href="locator-review.md">검토 기준과 한계</a>　<a href="locator-decisions.json">원장별 근거</a>　<a href="locator-runtime.json">실제 모델 검증</a></p>
+</header>
+<main>
+<aside>
+<label for="query">건물명, 도로명, 동번호 또는 고유번호</label>
+<input id="query" type="search" placeholder="예) 신길로 29">
+<div class="line">
+<select aria-label="자치구" id="gu"><option value="">모든 구</option></select>
+<select aria-label="판정" id="which">
+<option value="applied">전체 반영</option><option value="updated">기존 정정</option>
+<option value="added">새 행</option><option value="present">선행·일치</option><option value="held">보류</option>
+<option value="retired">별도 가림</option><option value="all">원장 전체</option>
+</select>
+</div><p id="count" class="hint" aria-live="polite"></p><div id="list"></div>
+</aside>
+<section>
+<div id="header" class="hint"></div><h2 id="name"></h2><p id="reason"></p>
+<div id="visual">
+<div class="line">
+<label>규모 <input type="range" id="scale" min="100" max="800" step="20" value="300"></label>
+<label><input type="checkbox" id="back" checked>항공 대조판</label>
+<label><input type="checkbox" id="outlines" checked>정정 윤곽</label>
+<label><input type="checkbox" id="removed" checked>가린 윤곽</label>
+<a id="sheet" target="_blank" rel="noopener">검토 영상 열기</a>
+</div>
+<svg id="map" role="img" aria-label="기존 항공 대조판과 실측 도형의 평면 비교"></svg>
+<div class="line hint"><span class="signal" style="border-color:#e6cb03">선택</span><span class="signal" style="border-color:#0aaf9a">기존 정정</span><span class="signal" style="border-color:#6294fe">새 행</span><span class="signal" style="border-color:#d65361">별도 가림</span><span class="signal" style="border-color:#c97cdc">종전 합본</span></div>
+<p class="hint">기존 검토용 항공판에는 촬영각에 따른 옥상 위치 차이와 원래의 판독선이 있습니다. 신축 시점과 다를 수 있습니다. 지도상 평면 위치를 확인할 수 있으며 입면·표지는 판독 대상에서 제외됩니다.</p>
+</div>
+<dl id="details"></dl>
+</section>
+</main>
+<script id="payload" type="application/json">__DATA__</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const db=JSON.parse($('payload').textContent);
+const rows=db.rows,states={updated:'기존 정정',added:'새 행',held:'보류',present:'선행 반영·일치',retired:'별도 가림'};
+const clean=s=>s.toLowerCase().replace(/\s+/g,'');
+const title=r=>[r.name||'개별 건물',r.number?r.number+'동':''].filter(Boolean).join(' ');
+const shown=(el,b)=>{el.hidden=!b};
+function node(tag,txt){const n=document.createElement(tag);n.textContent=txt;return n}
+function svg(tag,data){const el=document.createElementNS('http://www.w3.org/2000/svg',tag);for(const [k,v]of Object.entries(data))el.setAttribute(k,String(v));return el}
+for(const gu of [...new Set(rows.map(r=>r.gu))].sort((a,b)=>a.localeCompare(b,'ko'))){
+ const o=node('option',gu);o.value=gu;$('gu').append(o)
+}
+let active,selected;
+function draw(){
+ if(!active||!active.xy)return;
+ const canvas=$('map');canvas.replaceChildren();const xy=active.xy;
+ const width=Number($('scale').value);const height=width*.7;
+ canvas.setAttribute('viewBox', [xy[0]-width/2,xy[1]-height/2,width,height].join(' '));
+ for(const [k,[x,y,w,h,path]]of Object.entries(db.tiles)){
+   if(x>xy[0]+width/2||x+w<xy[0]-width/2||y>xy[1]+height/2||y+h<xy[1]-height/2)continue;
+   if($('back').checked)canvas.append(svg('image',{x,y,width:w,height:h,href:path,preserveAspectRatio:'none'}));
+ }
+ for(const r of [...rows,...db.previous,active]){
+   if(!r.points||Math.abs(xy[0]-r.xy[0])>width*.5+150||Math.abs(xy[1]-r.xy[1])>height*.5+150)continue;
+   if(!(r.state==='retired'||r.state==='merged'?$('removed').checked:$('outlines').checked))continue;
+   const p=svg('polygon',{points:r.points,class:r===active?'target':r.state});
+   const hint=svg('title',{});hint.textContent=title(r)+' '+(states[r.state]||'종전 합본');p.append(hint);canvas.append(p);
+ }
+}
+function select(r,b){
+ if(selected)selected.setAttribute('aria-current','false');
+ active=r;selected=b;if(b)b.setAttribute('aria-current','true');
+ $('header').textContent=r?r.gu+'　·　'+states[r.state]:'';
+ $('name').textContent=r?title(r):'조건에 맞는 건물이 없습니다';
+ $('reason').textContent=r?r.reason:'';
+ $('details').replaceChildren();shown($('visual'),!!r?.xy);
+ if(!r)return;
+ if(r.xy){$('sheet').href=db.tiles[r.key][4];draw()}
+ for(const [key,v]of r.details){$('details').append(node('dt',key),node('dd',v))}
+}
+function search(){
+ const query=clean($('query').value);const gu=$('gu').value;const f=$('which').value;
+ const hits=rows.filter(r=>(!gu||r.gu===gu)&&(!query||clean(r.search).includes(query))&&(f==='all'?r.state!=='retired':f==='applied'?['updated','added'].includes(r.state):r.state===f));
+ $('list').replaceChildren();$('count').textContent=hits.length+'건';
+ for(const row of hits){
+   const b=node('button',title(row));b.append(node('small',row.gu+' · '+states[row.state]+' · '+row.id));
+   b.onclick=()=>select(row,b);$('list').append(b)
+ }
+ $('list').scrollTop=0;select(hits[0],$('list').firstElementChild)
+}
+for(const id of ['scale','back','outlines','removed'])$(id).oninput=draw;
+for(const id of ['query','gu','which'])$(id).oninput=search;
+search();
+</script>
+</html>

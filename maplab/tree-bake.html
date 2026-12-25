@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="UTF-8" /><title>나무 임포스터 굽기</title>
+<style>html,body{margin:0;background:#222}canvas{display:block;width:512px;height:512px}</style></head>
+<body>
+<!-- scripts/seoul/tree-bake.mjs 가 엶: ?asset=<이름>&lod=0 → window.bake() 가 아틀라스 두 장(색+알파, 시선 법선)과 칸 정보를 돌려줌 -->
+<script type="module">
+import * as THREE from 'three';
+import { loadTree } from '/src/character/world/seoul/treeModels.ts';
+const q = new URLSearchParams(location.search), asset = q.get('asset'), lod = q.get('lod') === 'bake' ? 'bake' : +(q.get('lod') ?? 0);
+const N = +(q.get('n') ?? 16), GRID = Math.ceil(Math.sqrt(N)), CELL = +(q.get('cell') ?? 512);
+window.bake = async () => {
+  const A = await loadTree(asset, lod);
+  await Promise.all(A.parts.flatMap((p) => [p.mat.map, p.mat.normalMap]).filter(Boolean).map((t) => new Promise((res) => { if (t.image) res(); else { const i = setInterval(() => { if (t.image) { clearInterval(i); res(); } }, 50); } })));
+  let R = 0, y0 = 1e9, y1 = -1e9;
+  for (const p of A.parts) { const P = p.geo.getAttribute('position'); for (let i = 0; i < P.count; i++) { R = Math.max(R, Math.hypot(P.getX(i), P.getZ(i))); y0 = Math.min(y0, P.getY(i)); y1 = Math.max(y1, P.getY(i)); } }
+  // 수관 밑 (잎이 시작하는 높이 5 % 분위) — 안쪽 그늘(AO) 타원체용
+  let ly = []; for (const p of A.parts) if (p.leaves) { const P = p.geo.getAttribute('position'); for (let i = 0; i < P.count; i += 7) ly.push(P.getY(i)); }
+  ly.sort((a, b) => a - b); const cb = ly[Math.floor(ly.length * 0.05)] ?? y0;
+  const side = Math.max(2 * R, y1 - y0) * 1.03;
+  const cv = document.createElement('canvas'); cv.width = cv.height = GRID * CELL; document.body.appendChild(cv);
+  const r = new THREE.WebGLRenderer({ canvas: cv, alpha: true, premultipliedAlpha: false, preserveDrawingBuffer: true, antialias: true });
+  r.setPixelRatio(1); r.setSize(GRID * CELL, GRID * CELL, false); r.setClearColor(0x000000, 0);
+  const scene = new THREE.Scene(), cam = new THREE.OrthographicCamera(-side / 2, side / 2, side, 0, 0.1, 400);
+  const crown = `uniform vec3 cc; uniform vec2 cr; varying vec3 vP;`;
+  const aoGlsl = `float e = length(vec2(length(vP.xz) / cr.x, (vP.y - cc.y) / cr.y)); float ao = mix(0.42, 1.0, smoothstep(0.25, 1.0, e));`;
+  const U = { cc: { value: new THREE.Vector3(0, (cb + y1) / 2, 0) }, cr: { value: new THREE.Vector2(R * 0.9, (y1 - cb) / 2) } };
+  const mk = (p, normal) => new THREE.ShaderMaterial({ side: THREE.DoubleSide, uniforms: { map: { value: p.mat.map }, leaf: { value: p.leaves ? 1 : 0 }, tint: { value: p.mat.color }, ...U },
+    vertexShader: `${crown} varying vec2 vUv; varying vec3 vN; void main(){ vUv = uv; vP = position; vN = normalMatrix * normal; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.); }`,
+    fragmentShader: `${crown} uniform sampler2D map; uniform float leaf; uniform vec3 tint; varying vec2 vUv; varying vec3 vN;
+      void main(){ vec4 c = texture2D(map, vUv); if (leaf > .5 && c.a < .5) discard;
+      ${normal ? `${aoGlsl} vec3 n = normalize(vN) * (gl_FrontFacing ? 1. : -1.); gl_FragColor = vec4(n * .5 + .5, leaf > .5 ? ao : 0.32 + 0.68 * min(1., dot(vP.xz, vP.xz) / (cr.x * cr.x)));`
+               : `gl_FragColor = linearToOutputTexel(vec4(c.rgb * tint, 1.));`} }` });
+  // 색 패스: 물리 알베도만 (텍스처 × 잎 색). 수관 AO 는 법선 패스 알파 (간접광에만 — 2026-12-09 조정자 결정)
+  const meshes = A.parts.map((p) => { const m = new THREE.Mesh(p.geo, mk(p, false)); m.userData.nm = mk(p, true); m.userData.cm = m.material; scene.add(m); return m; });
+  const shots = {};
+  for (const pass of ['c', 'n']) {
+    for (const m of meshes) m.material = pass === 'n' ? m.userData.nm : m.userData.cm;
+    r.setScissorTest(false); r.clear();
+    for (let i = 0; i < N; i++) {
+      const th = (i / N) * Math.PI * 2, gx = i % GRID, gy = Math.floor(i / GRID);
+      cam.position.set(Math.sin(th) * 100, y0, Math.cos(th) * 100); cam.up.set(0, 1, 0); cam.lookAt(0, y0, 0); cam.updateMatrixWorld();
+      r.setViewport(gx * CELL, gy * CELL, CELL, CELL); r.setScissor(gx * CELL, gy * CELL, CELL, CELL); r.setScissorTest(true);
+      r.render(scene, cam);
+    }
+    shots[pass] = cv.toDataURL('image/png');
+  }
+  return { c: shots.c, n: shots.n, imp: { n: N, grid: GRID, side, y0, cell: CELL } };
+};
+window.ready = true;
+</script></body></html>

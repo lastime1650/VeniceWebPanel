@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>맵 실험실 — 실제 서울 + 근교</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #111; font-family: system-ui, -apple-system, 'Noto Sans KR', sans-serif; color: #eee; }
+    canvas { display: block; touch-action: none; }
+    #panel { position: fixed; top: 8px; left: 8px; width: min(340px, calc(100vw - 16px)); max-height: calc(100vh - 16px); overflow: auto; background: rgba(15, 15, 20, 0.82); border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 10px; font-size: 12px; backdrop-filter: blur(6px); }
+    #panel.min > :not(.head) { display: none; }
+    .head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; margin-bottom: 6px; }
+    .row { display: flex; gap: 6px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
+    select, input, button { font: inherit; color: #eee; background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.15); border-radius: 8px; padding: 5px 7px; }
+    select, input[type=text], input[type=password] { flex: 1; min-width: 0; }
+    button { cursor: pointer; background: #d6457c; border-color: transparent; }
+    button.ghost { background: rgba(255,255,255,0.1); }
+    .muted { color: rgba(255,255,255,0.5); font-size: 11px; }
+    .stat { font-family: ui-monospace, Consolas, monospace; font-size: 11px; white-space: pre-wrap; color: #bfe3ff; }
+    .say { font-size: 11px; color: #ffe7b0; white-space: pre-wrap; }
+    #credit { position: fixed; right: 8px; bottom: 6px; font-size: 10px; color: rgba(255,255,255,0.75); text-shadow: 0 1px 2px #000; }
+    details summary { cursor: pointer; color: rgba(255,255,255,0.6); }
+  </style>
+</head>
+<body>
+  <div id="panel">
+    <div class="head"><span>맵 실험실 · 실제 서울 + 근교</span><button class="ghost" id="fold">접기</button></div>
+    <div class="row"><span>보는 방식</span>
+      <select id="variant">
+        <option value="osm">A. 지도로 만든 거리 (OpenStreetMap)</option>
+      </select>
+    </div>
+    <div class="row"><span>화풍</span>
+      <select id="style"><option value="anime">애니 (셀 셰이딩)</option><option value="real">실사 (PBR·하늘 사진)</option></select>
+      <label><input type="checkbox" id="terrain" checked /> 땅 높이</label>
+    </div>
+    <div class="row"><span>카메라</span>
+      <select id="cam"><option value="follow">따라가기 (사람 눈높이 뒤)</option><option value="orbit">자유 (드래그 회전·휠 확대)</option><option value="top">위에서 (지도처럼)</option></select>
+    </div>
+    <div class="row"><input type="text" id="q" placeholder="갈 곳: 석촌호수, 편의점, 올림픽공원 …" /><button id="go">걸어가기</button><button class="ghost" id="jump">순간이동</button></div>
+    <div class="row"><button class="ghost" id="stop">멈춤</button><button class="ghost" id="home">처음 자리로</button><span class="muted">땅을 탭/클릭해도 걸어가요 · WASD/방향키</span></div>
+    <div class="stat" id="stat"></div>
+    <details><summary>캐릭터가 듣는 상황 설명</summary><div class="say" id="say"></div></details>
+  </div>
+  <div id="credit"></div>
+  <script type="module" src="./main.ts"></script>
+  <script type="module" src="/pipelines/seoul_v5/threejs_bridge/maplab.mjs"></script>
+</body>
+</html>

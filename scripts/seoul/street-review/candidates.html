@@ -1,0 +1,68 @@
+<!doctype html><html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>신축 후보 대조표 · 서울 3D</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;padding:24px;max-width:1380px;background:#11191f;color:#e9f2f1;font:14px/1.6 "Malgun Gothic",sans-serif;word-break:keep-all}
+h1,h2,p{margin:6px 0 9px}h1{font-size:24px}h2{font-size:20px}a{color:#83e1be}p,small{color:#bcc8d0}
+select,button{background:#19232c;color:inherit;font:inherit;border:1px solid #465463;border-radius:7px;padding:8px 10px;cursor:pointer}button:hover,select:hover{border-color:#83e1be}
+header,nav,.title{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between}nav{justify-content:start;margin:16px 0}
+main{display:grid;grid-template-columns:minmax(280px,1fr) minmax(330px,1.7fr) minmax(245px,1fr);gap:18px;align-items:start}
+#list{display:grid;gap:5px;max-height:72vh;overflow-y:auto;padding-right:6px}
+#list button{display:grid;gap:2px;text-align:left}button[aria-pressed=true]{background:#22483e;border-color:#83e1be}b{font-size:15px}
+canvas{width:100%;display:block;background:#28333a;border-radius:7px}#flags{color:#ffda86}
+dl{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;padding:12px 0;border-block:1px solid #38444e}dd{margin:0;overflow-wrap:anywhere;text-align:right}dt{color:#a6b8c3}input{accent-color:#83e1be}label{display:inline-block;padding:10px 6px 0 0}#oldLabel{color:white}#newLabel{color:#ffda86}
+@media(max-width:950px){body{padding:14px}main{grid-template-columns:1fr 1fr}#list{grid-column:1/-1;max-height:190px;grid-template-columns:1fr 1fr}}@media(max-width:610px){main{grid-template-columns:1fr}#list{grid-template-columns:1fr;max-height:145px}select{max-width:100%}h1{font-size:20px}}
+</style></head>
+<body><header><h1>신축 후보 대조표</h1><a href="index.html">거리와 단지 비교로 돌아가기</a></header>
+<p>서울에서 공사 중으로 분류된 2,012건 중 숫자 동번호가 있는 4층 이상 도형은 271건입니다. 같은 법정동·동번호·층수에 대장 후보가 하나인 149건 중 이미 반영한 107건을 뺀 42건을 표시합니다. 이 목록의 후보는 지도에 추가하지 않았습니다.</p>
+<nav><select id="filter" aria-label="단지"></select><select id="issue" aria-label="확인 항목"><option value="">확인 항목 전체</option><option>기존 건물 간섭</option><option>면적 재확인</option><option>아파트 중첩 미약</option><option>동 번호 재확인</option><option>추가 현장 대조</option></select><span id="total"></span></nav>
+<main><div id="list"></div><section>
+<div class="title"><strong>스마트서울맵 항공영상</strong><small id="status"></small></div>
+<canvas width="768" height="768" aria-label="기존 건물과 대상 동의 위치 비교"></canvas>
+<label id="newLabel"><input type="checkbox" id="new" checked> 검토 후보</label>
+<label id="oldLabel"><input type="checkbox" id="old" checked> 정정 전 건물</label>
+<p>북쪽이 위이고 화면 폭은 384m입니다. 짙은 회색 칸에는 로컬 항공 타일이 없습니다. 촬영 후에 준공된 건물은 사진과 다를 수 있습니다.</p>
+</section><section><small id="gu"></small><h2 id="name"></h2><b id="flags"></b><dl id="table"></dl>
+<a id="link" target="_blank" rel="noopener">로컬 지도에서 위치 확인 ↗</a>
+<p>면적 차이 12%와 아파트 외곽 중첩률 18%는 추가 확인 대상을 골라낸 기준입니다. 표제부 일치만으로 동의 위치를 확정할 수 없습니다. 목록의 기존 건물 수는 수치지도 도형과 평면상 0.05m² 넘게 겹친 행 수입니다.</p>
+<a href="candidates.json">후보와 근거 자료</a> · <a href="building-review.json">서울 전역 조사</a>
+</section></main>
+<script>
+const {rows,plans}=/*CANDIDATES*/;
+const $=id=>document.getElementById(id),names=[...new Set(rows.map(r=>r.site))];
+$('filter').add(new Option('10개 단지 전체',''));for(const name of names)$('filter').add(new Option(name,name));
+let current,stamp=0;
+const reason=r=>r.review.length?r.review:['추가 현장 대조'];
+async function render(){
+ const request=++stamp,p=plans[current.ngii],canvas=document.querySelector('canvas'),g=canvas.getContext('2d');
+ canvas.dataset.ready='';$('status').textContent='불러오는 중';
+ const images=await Promise.all(p.ref.map(async([k,x,y])=>{const img=new Image();img.src='../satellite/rapid/13/'+k+'.png';await img.decode();return [img,x,y]}));
+ if(request!==stamp)return;
+ g.fillStyle='#28333a';g.fillRect(0,0,768,768);images.forEach(t=>g.drawImage(...t));
+ function trace(q){g.moveTo(q[0],q[1]);for(let i=2;i<q.length;i+=2)g.lineTo(q[i],q[i+1]);g.closePath()}
+ if($('old').checked){g.lineWidth=1.2;g.strokeStyle='#ffffffb0';for(const b of p.old){g.beginPath();b.forEach(trace);g.stroke()}}
+ if($('new').checked){g.beginPath();trace(p.candidate);g.fillStyle='#ffcf5166';g.fill();g.lineWidth=6;g.strokeStyle='#171d25';g.stroke();g.lineWidth=3;g.strokeStyle='#ffe477';g.stroke()}
+ $('status').textContent=p.ref.length+'개 타일';canvas.dataset.ready=current.ngii;
+}
+function select(r){
+ current=r;history.replaceState(null,'','#'+r.ngii);
+ for(const b of $('list').children)b.setAttribute('aria-pressed',b.dataset.key===r.ngii);
+ $('gu').textContent=r.gu;$('name').textContent=r.site+' '+r.dong;$('flags').textContent=reason(r).join(' · ');
+ $('table').replaceChildren();
+ const date=r.date.slice(0,4)+'-'+r.date.slice(4,6)+'-'+r.date.slice(6);
+ for(const [a,b] of [['사용승인',date],['층수와 높이',r.floors+'층 · '+r.height+'m'],['건축면적',r.archArea+'m²'],['수치지도',r.area+'m²'],['면적 차이',r.difference==null?'확인 필요':(100*r.difference).toFixed(1)+'%'],['OSM 중첩률',r.osm.length?(100*r.osm[0][0]).toFixed(1)+'%':'대조 불가'],['기존 건물',r.intersections.length+'건'],['지형도 ID',r.ngii]]){
+   const t=document.createElement('dt'),d=document.createElement('dd');t.textContent=a;d.textContent=b;$('table').append(t,d);
+ }
+ const [x,z]=r.center;
+ $('link').href='http://localhost:3847/maplab/?light=replica&photoreal=1&weather=overcast&flare=0&at='+(37.5025-z/110574).toFixed(7)+','+(127.115+x/(111320*Math.cos(37.5025*Math.PI/180))).toFixed(7);
+ render();
+}
+function update(){
+ const site=$('filter').value,issue=$('issue').value,list=rows.filter(r=>(!site||r.site===site)&&(!issue||reason(r).includes(issue)));
+ $('total').textContent=list.length+'건';$('list').replaceChildren();
+ for(const el of document.querySelectorAll('section'))el.hidden=!list.length;
+ for(const r of list){const b=document.createElement('button'),s=document.createElement('small');b.dataset.key=r.ngii;b.textContent=r.site+' '+r.dong;s.textContent=r.gu+' · '+reason(r).join(', ');b.append(s);b.onclick=()=>select(r);$('list').append(b)}
+ if(list.length)select(list.find(r=>r.ngii===location.hash.slice(1))||list[0]);
+}
+$('issue').onchange=$('filter').onchange=update;$('new').onchange=$('old').onchange=render;update();
+</script></body></html>

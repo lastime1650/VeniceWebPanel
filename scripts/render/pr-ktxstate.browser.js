@@ -1,0 +1,1 @@
+(() => { const pr = window.__lab.photoreal; let k = 0, j = 0; window.__lab.scene.traverse((o) => { const m = o.material; if (m && m.map) { if (m.map.isCompressedTexture) k++; else if (/textures\/pbr/.test(m.map.image?.src || '')) j++; } }); return { ktx: pr?.ktx, state: pr?.ktxState, compressedMaps: k, jpgPbrMaps: j }; })()

@@ -1,0 +1,63 @@
+<!doctype html>
+<!-- render-core P1-2: VRM 통화 무대 연기 시험. 앱과 같은 src/character/vrmStage.ts 의 VrmStage 를 그대로 띄움.
+     결정적: Math.random 씨앗 고정, 무대 시계 getDelta = 1/60 고정 → 같은 프레임 수 = 같은 자세·시각 (r180↔r187 ΔE 용).
+     1) 스튜디오: 기본 VRM 읽고 갱신 루프 420 프레임(7 s, 스프링 본·표정·시선) → 멈추고 window.__shot='studio'
+     2) 길거리(그림자 켬): 420 프레임 → 그림자 지도·캐스터 확인 → window.__shot='street'
+     결과 window.__stage = { ok, three, mtoon, frames, studio, street, bad, errors }. scripts/render/core-vrm-stage.mjs 가 읽고 찍음. -->
+<html><head><meta charset="utf-8"><style>html,body{margin:0;background:#888}#c{width:720px;height:720px}</style></head>
+<body><div id="c"></div><script type="module">
+let seed = 12345; Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+const errors = []; const oe = console.error; console.error = (...a) => { errors.push(a.map(String).join(' ').slice(0, 400)); oe(...a); };
+window.addEventListener('error', (e) => errors.push('pageerror ' + e.message));
+window.addEventListener('unhandledrejection', (e) => errors.push('rejection ' + String(e.reason).slice(0, 300)));
+const N = 420;
+window.__step = null;
+try {
+  const THREE = await import('three');
+  const { VrmStage, DEFAULT_VRM_URL } = await import('/src/character/vrmStage.ts');
+  const el = document.getElementById('c');
+  const stage = new VrmStage(el, () => ({ speech: null, userLevel: 0, userActive: false }));
+  let n = 0, target = 0, done = null;
+  stage.clock.getDelta = () => { n++; if (target && n >= target) { const d = done; target = 0; queueMicrotask(() => { cancelAnimationFrame(stage.raf); d?.(); }); } return frozenDt ?? 1 / 60; };
+  // ΔE 용 고정 자세: 몸짓 경로(비동기 클립·난수)를 멈추고 기본 자세·표정 0·스프링 초기화 뒤 dt 0 으로 몇 장 → 렌더러 차이만 남음
+  let frozenDt = null;
+  const freeze = () => { const b = stage.behavior; if (b) b.update = () => {}; vrm.humanoid?.resetNormalizedPose?.(); vrm.expressionManager?.resetValues?.(); vrm.springBoneManager?.reset?.(); frozenDt = 0; };
+  const unfreeze = (orig) => { if (stage.behavior) stage.behavior.update = orig; frozenDt = null; };
+  const runFrames = (k) => new Promise((res) => { target = n + k; done = res; });
+  const restart = () => { stage.raf = requestAnimationFrame(stage.loop); };
+  cancelAnimationFrame(stage.raf);
+  const vrm = await stage.load(DEFAULT_VRM_URL);
+  // 원래 재질(MToon)은 userData.animeMaterial, 지금 그리는 것은 화풍에 따라 (실사 = 물리 쌍둥이)
+  const count = () => { const c = { mtoonOrig: 0, mtoonDrawn: 0, meshes: 0, types: {} }; vrm.scene.traverse((o) => { if (!o.isMesh) return; c.meshes++;
+    for (const m of [].concat(o.userData.animeMaterial ?? o.material)) if (m.isMToonMaterial) c.mtoonOrig++;
+    for (const m of [].concat(o.material)) { if (m.isMToonMaterial) c.mtoonDrawn++; c.types[m.type] = (c.types[m.type] || 0) + 1; } }); return c; };
+  // 몸짓 클립(motion·actionLib)은 비동기로 옴 → 불러오기가 2 s 조용해질 때까지 기다린 뒤 시작 (도착 프레임이 갈리면 몸짓이 갈림)
+  const quiet = async () => { let last = -1, still = 0; for (let t = 0; t < 60 && still < 4; t++) { const k = performance.getEntriesByType('resource').length; still = k === last ? still + 1 : 0; last = k; await new Promise((r) => setTimeout(r, 500)); } };
+  await quiet();
+  // 씨앗을 루프 직전에 다시: three 내부(UUID 등)도 Math.random 을 써서 판마다 불러오기 동안 쓴 수가 다름 → 몸짓이 갈림
+  seed = 12345; n = 0; restart(); await runFrames(N);
+  const r = stage.renderer;
+  const bUpd = stage.behavior.update;
+  freeze(); restart(); await runFrames(4);
+  const studio = { style: stage.style, frames: n, programs: r.info.programs.length, errors: errors.length, ...count() };
+  window.__step = 'studio'; await new Promise((res) => (window.__next = res));
+  unfreeze(bUpd);
+  // 애니 화풍: MToon 을 그대로 그림 (three-vrm MToon + r187 확인)
+  stage.setRenderStyle('anime'); for (let i = 0; i < 3; i++) await new Promise(requestAnimationFrame); await quiet();
+  seed = 12345; n = 0; restart(); await runFrames(N);
+  freeze(); restart(); await runFrames(4);
+  const anime = { style: stage.style, frames: n, programs: r.info.programs.length, errors: errors.length, ...count() };
+  window.__step = 'anime'; await new Promise((res) => (window.__next = res));
+  unfreeze(bUpd);
+  stage.setRenderStyle('real');
+  stage.setMode('street'); restart(); await runFrames(N);
+  let shadowLights = 0, shadowMaps = 0; stage.scene.traverse((o) => { if (o.isLight && o.castShadow) { shadowLights++; if (o.shadow?.map) shadowMaps++; } });
+  let casters = 0; vrm.scene.traverse((o) => { if (o.isMesh && o.castShadow) casters++; });
+  const shaderMats = new Set(); stage.scene.traverse((o) => { for (const m of [].concat(o.material || [])) if (m?.isShaderMaterial && !m.isMToonMaterial) shaderMats.add(m.type + ':' + (m.name || '')); });
+  const bad = r.info.programs.filter((p) => p.diagnostics && !p.diagnostics.runnable).map((p) => p.name);
+  const glErr = r.getContext().getError();
+  window.__stage = { ok: errors.length === 0 && !bad.length && !glErr && anime.mtoonDrawn > 0 && studio.meshes > 0 && shadowMaps > 0 && casters > 0, three: THREE.REVISION, studio, anime,
+    street: { frames: n, shadowEnabled: r.shadowMap.enabled, shadowType: r.shadowMap.type, shadowLights, shadowMaps, casters, programs: r.info.programs.length, calls: r.info.render.calls, shaderMats: [...shaderMats] }, bad, glErr, errors };
+  window.__step = 'street';
+} catch (e) { window.__stage = { ok: false, fatal: String(e?.stack || e).slice(0, 1200), errors }; window.__step = 'fatal'; }
+</script></body></html>

@@ -1,0 +1,47 @@
+const PCSS = `
+#if defined( USE_SHADOWMAP ) && !defined( SHADOWMAP_TYPE_PCF ) && !defined( SHADOWMAP_TYPE_VSM )
+uniform float prPcss; uniform float prSunSize; uniform vec2 prShadowScale; uniform float prTreePcf;
+const vec2 prDisk[ 16 ] = vec2[]( vec2( -0.94201624, -0.39906216 ), vec2( 0.94558609, -0.76890725 ), vec2( -0.094184101, -0.92938870 ), vec2( 0.34495938, 0.29387760 ),
+  vec2( -0.91588581, 0.45771432 ), vec2( -0.81544232, -0.87912464 ), vec2( -0.38277543, 0.27676845 ), vec2( 0.97484398, 0.75648379 ),
+  vec2( 0.44323325, -0.97511554 ), vec2( 0.53742981, -0.47373420 ), vec2( -0.26496911, -0.41893023 ), vec2( 0.79197514, 0.19090188 ),
+  vec2( -0.24188840, 0.99706507 ), vec2( -0.81409955, 0.91437590 ), vec2( 0.19984126, 0.78641367 ), vec2( 0.14383161, -0.14100790 ) );
+// r187: 그림자 지도 = 깊이 텍스처 (BasicShadowMap 형식 → sampler2D, .r 이 깊이). r180 의 RGBA 묶음 깊이 + texture2DCompare 와 같은 셈
+float prCmp( sampler2D m, vec2 uv, float z ) { return step( z, texture2D( m, uv ).r ); }
+// prPcss 꺼짐(낮은 칸)·나무 PCF: r180 PCFSoftShadowMap 과 같은 9 칸 이중선형 비교 (r187 은 PCFSoft 를 없앰)
+float prSoft( sampler2D m, vec2 size, vec2 uv0, float z ) {
+  vec2 texelSize = vec2( 1.0 ) / size; float dx = texelSize.x, dy = texelSize.y;
+  vec2 uv = uv0; vec2 f = fract( uv * size + 0.5 ); uv -= f * texelSize;
+  return ( prCmp( m, uv, z ) + prCmp( m, uv + vec2( dx, 0.0 ), z ) + prCmp( m, uv + vec2( 0.0, dy ), z ) + prCmp( m, uv + texelSize, z ) +
+    mix( prCmp( m, uv + vec2( -dx, 0.0 ), z ), prCmp( m, uv + vec2( 2.0 * dx, 0.0 ), z ), f.x ) +
+    mix( prCmp( m, uv + vec2( -dx, dy ), z ), prCmp( m, uv + vec2( 2.0 * dx, dy ), z ), f.x ) +
+    mix( prCmp( m, uv + vec2( 0.0, -dy ), z ), prCmp( m, uv + vec2( 0.0, 2.0 * dy ), z ), f.y ) +
+    mix( prCmp( m, uv + vec2( dx, -dy ), z ), prCmp( m, uv + vec2( dx, 2.0 * dy ), z ), f.y ) +
+    mix( mix( prCmp( m, uv + vec2( -dx, -dy ), z ), prCmp( m, uv + vec2( 2.0 * dx, -dy ), z ), f.x ),
+         mix( prCmp( m, uv + vec2( -dx, 2.0 * dy ), z ), prCmp( m, uv + vec2( 2.0 * dx, 2.0 * dy ), z ), f.x ), f.y ) ) * ( 1.0 / 9.0 );
+}
+float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowIntensity, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+  vec4 sc = shadowCoord; sc.xyz /= sc.w; sc.z += shadowBias;
+  if ( sc.x < 0.0 || sc.x > 1.0 || sc.y < 0.0 || sc.y > 1.0 || sc.z > 1.0 ) return 1.0;
+  bool soft = prPcss < 0.5;
+  #if defined( PR_TREE ) || defined( PR_LEAF )
+    soft = soft || prTreePcf > 0.5;   // 화질 칸 2+: 나무·잎은 PCF (32 번 → 9 번 읽기)
+  #endif
+  if ( soft ) return mix( 1.0, prSoft( shadowMap, shadowMapSize, sc.xy, sc.z ), shadowIntensity );
+  vec2 texel = 1.0 / shadowMapSize;
+  float ang = fract( sin( dot( gl_FragCoord.xy, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ) * 6.2831853;
+  mat2 rot = mat2( cos( ang ), sin( ang ), -sin( ang ), cos( ang ) );
+  float searchR = max( 2.0, prSunSize * 20.0 / prShadowScale.y );
+  float bsum = 0.0, bn = 0.0;
+  for ( int i = 0; i < 16; i ++ ) {
+    float d = texture2D( shadowMap, sc.xy + rot * prDisk[ i ] * searchR * texel ).r;
+    if ( d < sc.z ) { bsum += d; bn += 1.0; }
+  }
+  if ( bn < 0.5 ) return 1.0;
+  float dist = ( sc.z - bsum / bn ) * prShadowScale.x;
+  float r = clamp( dist * prSunSize / prShadowScale.y, 1.0, searchR );
+  float lit = 0.0;
+  for ( int i = 0; i < 16; i ++ ) lit += prCmp( shadowMap, sc.xy + rot * prDisk[ i ] * r * texel, sc.z );
+  lit /= 16.0;
+  return mix( 1.0, lit, shadowIntensity );
+}
+#endif`;

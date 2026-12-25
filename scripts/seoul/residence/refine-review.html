@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>서울 공동주택 원장과 도형 대조</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f3ee;color:#172d30;font:15px/1.6 "Malgun Gothic",sans-serif}header{padding:22px 4%;background:#143236;color:#fff}h1{font-size:23px;letter-spacing:-.04em;margin:0}p{margin:6px 0 10px}header p{color:#acc9c1;margin-bottom:0}main{margin:0 auto;padding:22px 4%;max-width:1380px;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(288px,1fr);gap:22px}nav{grid-column:1/-1;display:flex;gap:8px;flex-wrap:wrap}input,select,button{font:inherit;border-radius:6px;border:1px solid #a3b6b3;color:inherit;padding:6px 10px;background:#fff;min-width:0}button{cursor:pointer}button:hover{background:#d6ebe4}#station{flex:1;max-width:100%}#feedback{line-height:2.5}svg{display:block;width:100%;max-height:68vh;background:#193a3a;aspect-ratio:1}aside{background:#fff;padding:1.2em;border-radius:6px;align-self:start}label{margin-right:12px;cursor:pointer;font-size:14px}label i{width:13px;height:4px;display:inline-block;vertical-align:middle;margin-right:4px}input[type=checkbox]{accent-color:#184440}h2{margin:0;letter-spacing:-.05em;font-size:22px}h3{font-size:15px;margin:18px 0 2px}small{color:#49615d}a{color:#075f56}table{width:100%;font-variant-numeric:tabular-nums;border-collapse:collapse;margin:10px 0}td,th{padding:6px;border-bottom:1px solid #dde7e3;text-align:right}td:first-child,th:first-child{text-align:left}#layers{padding:8px;background:#fff}.tag{font-weight:bold;color:#075f56}#note{border-left:3px solid #d7973c;padding-left:10px}@media(max-width:800px){main{grid-template-columns:1fr}#station{flex-basis:100%}}
+</style>
+<header><h1>서울 공동주택 원장과 도형 대조</h1><p>25개 자치구 · 원장 401건 · 항공 참조 0.5m 격자</p></header>
+<main>
+<nav><input type="search" aria-label="단지명·원장번호 검색" id="query" placeholder="단지명·원장번호"><select id="gu" aria-label="자치구"></select><select id="status" aria-label="처리 상태"></select><select id="station" aria-label="건물 선택"></select><button type="button" id="prev">이전</button><button type="button" id="next">다음</button><span id="feedback"></span></nav>
+<section><svg id="plan" role="img" aria-label="보유 항공과 좌표 외곽을 중첩한 비교도"></svg><div id="layers"></div>
+<p><small>위가 북쪽이다. 수치지도, 기존 건물과 변경 도형은 같은 위치에서 겹칠 수 있다. 항공 촬영 시점과 지붕 시차에 따라 지상 외곽에서 벗어나 보인다. 좌표가 정해지지 않은 행은 우선 비교한 후보 위치다.</small></p></section>
+<aside id="info"></aside>
+</main>
+<script>
+const all=/*LOCAL_DATA*/[];
+const $=id=>document.getElementById(id);
+const esc=s=>String(s??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
+const feature=[['old','기존','#ff9b57',false],['gis','지번 GIS','#ffcfff',false],['osm','OSM','#55bfff',false],['survey','수치지도','#f5df66',true],['full','수정 도형','#6de79d',true],['target','선택 행','#eefff8',true]];
+let active=[];
+const select=$('station');
+for(const [tag,name] of [['gu','전체 구'],['status','모든 판정']]){
+  const box=$(tag);box.add(new Option(name,''));
+  for(const s of [...new Set(all.map(row=>row[tag]))].sort((x,y)=>x.localeCompare(y,'ko')))box.add(new Option(s,s));
+  box.onchange=filter;
+}
+function filter(){
+  const term=$('query').value.trim().toLowerCase().replaceAll(' ','');
+  active=all.filter(a=>(!$('gu').value||a.gu===$('gu').value)&&(!$('status').value||a.status===$('status').value)&&[a.site,a.pk,a.address,a.n].join('').replaceAll(' ','').toLowerCase().includes(term));
+  const desired=location.hash.slice(1);
+  select.replaceChildren();
+  for(const a of active)select.add(new Option(a.gu+' · '+a.site+(a.n?' '+a.n:'')+' · '+a.status,a.pk));
+  if(active.some(a=>a.pk===desired))select.value=desired;
+  draw();
+}
+for(const [tag,label,color,on] of feature){
+  const wrap=document.createElement('label');
+  const btn=document.createElement('input');btn.type='checkbox';btn.checked=on;btn.id=tag;btn.onchange=draw;
+  const line=document.createElement('i');line.style.backgroundColor=color;
+  wrap.append(btn,line,label);$('layers').append(wrap);
+}
+function draw(){
+  const a=active[select.selectedIndex],s=$('plan');
+  $('feedback').textContent=(select.selectedIndex+1)+' / '+active.length;
+  if(!a){s.replaceChildren();$('info').textContent='선택한 조건의 원장 행이 없습니다.';return;}
+  const n=a.side,unit=Math.max(1,n/350);
+  s.setAttribute('viewBox','0 0 '+n+' '+n);
+  s.innerHTML=a.images.map(([tile,x,y])=>'<image width="256" height="256" x="'+x+'" y="'+y+'" href="../../satellite/rapid/13/'+tile+'.png"/>').join('')+
+    feature.filter(([key])=>$(key).checked&&a.layers[key]).map(([key,_,c])=>'<path d="'+a.layers[key]+'" fill="'+(key==='target'?'#00f4a123':'none')+'" fill-rule="evenodd" stroke="'+c+'" stroke-width="'+(unit*(key==='target'?1.2:2))+'" stroke-linejoin="round" '+(key==='target'?'stroke-dasharray="4 2"':'')+'/>').join('')+
+    '<g transform="translate(12 '+(n-12)+')"><rect width="58" height="19" x="-6" y="-15" fill="#123438" opacity=".85"/><path d="M0 -4v4h40v-4" stroke="white" fill="none"/><text x="20" y="-5" font-size="9" text-anchor="middle" fill="white">20 m</text></g>';
+  const old=a.before,now=a.after??old;
+  const val=v=>v&&Number.isFinite(v)?v:'—';
+  const cells=(name,field,title)=>'<tr><td>'+name+'</td><td>'+val(old?.[field])+'</td><td>'+val(now?.[field])+'</td><td>'+val(title)+'</td></tr>';
+  $('info').innerHTML='<div class="tag">'+esc(a.status)+' · '+esc(a.initial)+'</div><h2>'+esc(a.site)+' '+esc(a.n??'')+'</h2><p>'+esc(a.address)+'</p><small>'+esc(a.pk)+'<br>'+esc(a.key)+' #'+esc(a.i)+' · '+esc(a.target)+'</small>'+
+    '<table><thead><tr><th>항목</th><th>이전</th><th>현재</th><th>대장</th></tr></thead><tbody>'+cells('지상층','floors',a.title[0])+cells('높이 m','height',a.title[1])+cells('사용승인','year',Number(a.title[3].slice(0,4)))+'</tbody></table>'+
+    '<small>대장 건축면적 '+val(a.title[2])+'㎡ · 공란과 0은 —로 표시</small><h3>처리 근거</h3><p>'+esc(a.reason)+'</p>'+
+    (a.limits.length?'<div id="note">'+a.limits.map(esc).join('<br>')+'</div>':'')+
+    '<h3>가장 가까운 기존 거리뷰</h3><p>'+a.view.n+'번 · '+a.view.distance+'m · 대상 방위 '+a.view.bearing+'°</p><small>근접도 정보이며 시야가 확보됐다는 의미는 아니다.</small>'+
+    '<p><a href="refine-review.md">검증 기록</a> · <a href="refine-decisions.json">판정 자료</a> · <a href="refine-runtime.json">디코더 검사</a></p>';
+}
+$('query').oninput=filter;
+select.onchange=()=>{location.hash=select.value;draw();};
+window.onhashchange=()=>{const k=location.hash.slice(1);if(active.some(a=>a.pk===k)){select.value=k;draw();}};
+for(const [tag,d]of [['prev',-1],['next',1]])$(tag).onclick=()=>{if(active.length){select.selectedIndex=(select.selectedIndex+d+active.length)%active.length;select.onchange();}};
+filter();
+</script></html>

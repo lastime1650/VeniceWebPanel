@@ -1,0 +1,162 @@
+// Read-only, local evidence. Never execute or import the user's source code.
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { createHash } from 'node:crypto';
+import { createTwoFilesPatch } from 'diff';
+import { assertInsideWorkspace } from './workspace.js';
+
+const pathParam = {type:'string',description:'File relative to the current workspace.'};
+const tool = (name,description,properties,required) => ({type:'function',function:{
+  name,description,parameters:{type:'object',properties,required}
+}});
+const checks = ['exists','absent','contains','sha256','bytes'];
+export const evidenceTools = [
+  tool('assert_state','Test a file against a required result. For contains, sha256 or bytes, supply expected. A failed assertion cannot support completion.',
+    {path:pathParam,check:{type:'string',enum:checks},expected:{type:'string',description:'Literal non-empty text, SHA-256 hex, or decimal byte count.'}},['path','check']),
+  tool('artifact_diff','Compare two local text artifacts, including exact hashes, sizes and a bounded unified diff. Does not edit files.',
+    {before:pathParam,after:pathParam},['before','after']),
+  tool('code_inspect','Inspect one local JS/TS file without executing it. List symbols, find references for a declaration by name, or return syntax diagnostics.',
+    {path:pathParam,operation:{type:'string',enum:['symbols','references','diagnostics']},name:{type:'string'}},['path','operation']),
+  tool('vault_read','Retrieve an indexed knowledge vault excerpt by source_id from vault_search. Check freshness and cite the line range.',
+    {source_id:{type:'string'}},['source_id']),
+];
+
+// Check the lexical path first, then every resolved target. For an absent
+// destination validate its nearest existing parent as well (including links).
+export function scopedPath(root,file) {
+  if (typeof file!=='string' || !file.trim()) throw new Error('A workspace path is required.');
+  const info=assertInsideWorkspace(root,file);
+  const realRoot=fs.realpathSync(root);
+  let cursor=info.resolved;
+  while (true) {
+    try {
+      fs.lstatSync(cursor);
+    } catch (err) {
+      const parent=path.dirname(cursor);
+      if(err.code!=='ENOENT'||parent===cursor)throw err;
+      cursor=parent;
+      continue;
+    }
+    assertInsideWorkspace(realRoot,fs.realpathSync(cursor));
+    break;
+  }
+  return info;
+}
+
+const digest=b=>createHash('sha256').update(b).digest('hex');
+async function textFile(root,file,max=512*1024) {
+  const {resolved,relative}=scopedPath(root,file);
+  const st=await fsp.stat(resolved);
+  if(!st.isFile()||st.size>max)throw new Error('Expected a regular text file no larger than '+max+' bytes.');
+  const data=await fsp.readFile(resolved);
+  if(data.length>max||data.includes(0))throw new Error('Expected bounded UTF-8 text.');
+  return {text:new TextDecoder('utf-8',{fatal:true}).decode(data),
+    info:{path:relative,sha256:digest(data),bytes:data.length}};
+}
+
+export async function assertState(root,{path:file,check,expected},signal) {
+  if(!checks.includes(check))throw new Error('Unknown assertion.');
+  if(['contains','sha256','bytes'].includes(check) && (typeof expected!=='string'||!expected||expected.length>4096))
+    throw new Error('Supply expected as a non-empty string up to 4096 characters.');
+  if(check==='sha256'&&!/^[a-f0-9]{64}$/i.test(expected))throw new Error('Expected a SHA-256 value.');
+  if(check==='bytes'&&!/^\d{1,16}$/.test(expected))throw new Error('Expected an integer byte count.');
+  const {resolved,relative}=scopedPath(root,file);
+  const stat=await fsp.stat(resolved).catch(err=>{if(err.code!=='ENOENT')throw err;return null});
+  const facts={path:relative,check,exists:!!stat,bytes:stat?.size};
+  let pass=check==='absent'?!stat:check==='exists'&&!!stat?.isFile();
+  if(stat?.isFile()){
+    if(check==='bytes')pass=stat.size===Number(expected);
+    if(check==='contains'){
+      const {text,info}=await textFile(root,file,2*1024*1024);
+      facts.sha256=info.sha256;
+      const at=text.indexOf(expected);
+      pass=at!==-1;
+      if(pass)facts.line=text.slice(0,at).split('\n').length;
+    }
+    if(check==='sha256'){
+      const hash=createHash('sha256');
+      for await(const part of fs.createReadStream(resolved,{signal}))hash.update(part);
+      facts.sha256=hash.digest('hex');
+      pass=facts.sha256===expected.toLowerCase();
+    }
+  }
+  return {output:JSON.stringify({...facts,pass}),meta:{path:relative,asserted:pass,noEvidence:!pass,sha256:facts.sha256}};
+}
+
+// A null digest denotes a first check of an explicit user request. Only expose the
+// match the user supplied, never adjacent text or private test arguments.
+export async function readMatchingEvidence(root,proof,expectedHash,signal) {
+  signal.throwIfAborted();
+  const {text,info}=await textFile(root,proof.path,2*1024*1024);
+  signal.throwIfAborted();
+  const start=text.indexOf(proof.expected);
+  if((expectedHash!==null&&info.sha256!==expectedHash)||start===-1)return null;
+  return {...info,match:text.slice(start,start+proof.expected.length),
+    line:1+(text.slice(0,start).match(/\n/g)||[]).length,byteOffset:Buffer.byteLength(text.slice(0,start))};
+}
+
+export async function compareArtifacts(root,{before,after}) {
+  const [a,b]=await Promise.all([textFile(root,before,256*1024),textFile(root,after,256*1024)]);
+  const identical=a.info.sha256===b.info.sha256;
+  const patch=identical?'':createTwoFilesPatch(a.info.path,b.info.path,a.text,b.text,'','',
+    {context:2,maxEditLength:1500,timeout:500});
+  const clipped=patch==null||patch.length>14000;
+  return {output:JSON.stringify({identical,before:a.info,after:b.info,truncated:clipped})+
+    (patch?'\n'+patch.slice(0,14000):identical?'':'\nDiff unavailable within limits. Compare smaller excerpts.'),
+    meta:{identical,beforeHash:a.info.sha256,afterHash:b.info.sha256}};
+}
+
+export async function inspectCode(root,{path:file,operation,name}) {
+  if(!/\.[cm]?[jt]sx?$/i.test(file))throw new Error('Only JS, JSX, TS and TSX are supported.');
+  const {text,info}=await textFile(root,file);
+  const ts=(await import('typescript')).default;
+  const unit='sample'+path.extname(file).toLowerCase();
+  const source=ts.createSourceFile(unit,text,ts.ScriptTarget.Latest,true);
+  const position=(index)=>{
+    const {line,character}=source.getLineAndCharacterOfPosition(index);
+    return {line:line+1,column:character+1};
+  };
+  const items=[];
+  if(operation==='diagnostics'){
+    for(const d of source.parseDiagnostics)items.push({code:d.code,...position(d.start||0),message:ts.flattenDiagnosticMessageText(d.messageText,' ')});
+  }else if(operation==='symbols'||operation==='references'){
+    const refs=operation==='references';
+    if(refs&&(!name||typeof name!=='string'))throw new Error('Supply the declared symbol name.');
+    const declarations=[];
+    function visit(node){
+      if(node.name&&ts.isIdentifier(node.name)&&ts.isDeclaration(node)&&(!refs||node.name.text===name)){
+        const index=node.name.getStart(source);
+        if(refs)declarations.push(index);
+        else items.push({name:node.name.text.slice(0,160),kind:ts.SyntaxKind[node.kind],...position(index)});
+      }
+      ts.forEachChild(node,visit);
+    }
+    visit(source);
+    if(refs){
+      // A single-file language service with no module/file-system resolution.
+      const service=ts.createLanguageService({
+        getScriptFileNames:()=>[unit],getScriptVersion:()=>'1',getCurrentDirectory:()=>'',
+        getCompilationSettings:()=>({noLib:true,noResolve:true,allowJs:true,target:ts.ScriptTarget.Latest}),
+        getDefaultLibFileName:()=>'',fileExists:p=>p===unit,readFile:p=>p===unit?text:undefined,
+        getScriptSnapshot:p=>p===unit?ts.ScriptSnapshot.fromString(text):undefined
+      });
+      try {
+        const seen=new Set();
+        for(const index of declarations.slice(0,20)){
+          const refs=service.getReferencesAtPosition(unit,index)||[];
+          for(const r of refs){
+            if(seen.has(r.textSpan.start))continue;
+            seen.add(r.textSpan.start);
+            items.push({...position(r.textSpan.start),declarationLine:position(index).line,write:!!r.isWriteAccess});
+          }
+        }
+      }finally{service.dispose()}
+    }
+  }else throw new Error('Unknown inspection operation.');
+  const shown=items.slice(0,100);
+  for(const item of shown)if(item.message)item.message=item.message.slice(0,500);
+  while(JSON.stringify(shown).length>20000)shown.pop();
+  return {output:JSON.stringify({...info,operation,scope:'single file',count:items.length,items:shown,truncated:shown.length<items.length}),
+    meta:{path:info.path,sha256:info.sha256,noEvidence:operation==='diagnostics'&&items.length>0}};
+}

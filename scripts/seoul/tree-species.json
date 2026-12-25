@@ -1,0 +1,664 @@
+{
+ "zelkova": {
+  "name": "느티나무 (Zelkova serrata) — 꽃병꼴: 짧은 줄기에서 굵은 가지 여럿이 비스듬히 위로 퍼지고 잔가지가 촘촘함, 수관 아래 3 m 쯤",
+  "height": 13,
+  "crownBase": 3,
+  "leafCell": 0,
+  "leafTint": [
+   0.434,
+   0.578,
+   0.955
+  ],
+  "ez": {
+   "seed": 1409,
+   "type": "deciduous",
+   "branch": {
+    "levels": 3,
+    "angle": {
+     "1": 24,
+     "2": 38,
+     "3": 40
+    },
+    "children": {
+     "0": 9,
+     "1": 6,
+     "2": 6
+    },
+    "force": {
+     "direction": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+     },
+     "strength": 0.012
+    },
+    "gnarliness": {
+     "0": 0.05,
+     "1": 0.12,
+     "2": 0.15,
+     "3": 0.1
+    },
+    "length": {
+     "0": 14,
+     "1": 34,
+     "2": 14,
+     "3": 6
+    },
+    "radius": {
+     "0": 2.6,
+     "1": 0.55,
+     "2": 0.6,
+     "3": 0.8
+    },
+    "sections": {
+     "0": 10,
+     "1": 9,
+     "2": 6,
+     "3": 3
+    },
+    "segments": {
+     "0": 10,
+     "1": 6,
+     "2": 4,
+     "3": 3
+    },
+    "start": {
+     "1": 0.62,
+     "2": 0.25,
+     "3": 0.1
+    },
+    "taper": {
+     "0": 0.7,
+     "1": 0.55,
+     "2": 0.7,
+     "3": 0.75
+    },
+    "twist": {
+     "0": 0,
+     "1": 0.2,
+     "2": 0,
+     "3": 0
+    }
+   },
+   "leaves": {
+    "billboard": "double",
+    "angle": 30,
+    "count": 72,
+    "start": 0,
+    "size": 3.1,
+    "sizeVariance": 0.35,
+    "alphaTest": 0.5
+   }
+  },
+  "leafTintNote": "typical measured broadleaf albedo, linear ≈(0.04,0.09,0.03) (orchestrator decision 2026-12-10; e.g. LOPEX/ANGERS leaf reflectance, green peak ~0.1); scan mean linear [0.092, 0.156, 0.031] × tint",
+  "twig": "zelkova",
+  "barkShade": 0.55,
+  "densityNote": "leaves x1.5 (2026-12-10): p12 060 photo near zelkova crown is closed; 48 left sky/glass gaps",
+  "lod1Keep": 0.45
+ },
+ "ginkgo": {
+  "name": "은행나무 (Ginkgo biloba) — 원뿔·기둥꼴: 줄기가 꼭대기까지 곧게, 짧은 가지가 거의 수평으로",
+  "height": 13,
+  "crownBase": 2.5,
+  "leafCell": 0,
+  "leafTint": [
+   0.448,
+   0.596,
+   0.976
+  ],
+  "ez": {
+   "seed": 2203,
+   "type": "deciduous",
+   "branch": {
+    "levels": 3,
+    "angle": {
+     "1": 62,
+     "2": 40,
+     "3": 40
+    },
+    "children": {
+     "0": 14,
+     "1": 4,
+     "2": 4
+    },
+    "force": {
+     "direction": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+     },
+     "strength": 0.02
+    },
+    "gnarliness": {
+     "0": 0.02,
+     "1": 0.08,
+     "2": 0.1,
+     "3": 0.1
+    },
+    "length": {
+     "0": 50,
+     "1": 10,
+     "2": 6,
+     "3": 3
+    },
+    "radius": {
+     "0": 1.6,
+     "1": 0.45,
+     "2": 0.6,
+     "3": 0.8
+    },
+    "sections": {
+     "0": 14,
+     "1": 6,
+     "2": 4,
+     "3": 3
+    },
+    "segments": {
+     "0": 8,
+     "1": 5,
+     "2": 3,
+     "3": 3
+    },
+    "start": {
+     "1": 0.18,
+     "2": 0.2,
+     "3": 0.1
+    },
+    "taper": {
+     "0": 0.9,
+     "1": 0.6,
+     "2": 0.7,
+     "3": 0.75
+    },
+    "twist": {
+     "0": 0,
+     "1": 0,
+     "2": 0,
+     "3": 0
+    }
+   },
+   "leaves": {
+    "billboard": "double",
+    "angle": 30,
+    "count": 18,
+    "start": 0.1,
+    "size": 2.85,
+    "sizeVariance": 0.35,
+    "alphaTest": 0.5
+   }
+  },
+  "leafTintNote": "typical measured broadleaf albedo, linear ≈(0.04,0.09,0.03) (orchestrator decision 2026-12-10; e.g. LOPEX/ANGERS leaf reflectance, green peak ~0.1); scan mean linear [0.089, 0.151, 0.031] × tint",
+  "twig": "ginkgo",
+  "barkShade": 0.55
+ },
+ "plane": {
+  "name": "양버즘나무 (Platanus occidentalis) — 넓은 달걀꼴, 큰 잎",
+  "height": 15,
+  "crownBase": 3.5,
+  "leafCell": 1,
+  "leafTint": [
+   0.341,
+   0.532,
+   1
+  ],
+  "ez": {
+   "seed": 3307,
+   "type": "deciduous",
+   "branch": {
+    "levels": 3,
+    "angle": {
+     "1": 45,
+     "2": 45,
+     "3": 40
+    },
+    "children": {
+     "0": 8,
+     "1": 6,
+     "2": 4
+    },
+    "force": {
+     "direction": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+     },
+     "strength": 0.005
+    },
+    "gnarliness": {
+     "0": 0.04,
+     "1": 0.15,
+     "2": 0.15,
+     "3": 0.1
+    },
+    "length": {
+     "0": 26,
+     "1": 26,
+     "2": 14,
+     "3": 6
+    },
+    "radius": {
+     "0": 2.4,
+     "1": 0.55,
+     "2": 0.6,
+     "3": 0.8
+    },
+    "sections": {
+     "0": 12,
+     "1": 9,
+     "2": 6,
+     "3": 3
+    },
+    "segments": {
+     "0": 10,
+     "1": 6,
+     "2": 4,
+     "3": 3
+    },
+    "start": {
+     "1": 0.45,
+     "2": 0.2,
+     "3": 0.1
+    },
+    "taper": {
+     "0": 0.75,
+     "1": 0.55,
+     "2": 0.7,
+     "3": 0.75
+    },
+    "twist": {
+     "0": 0,
+     "1": 0.2,
+     "2": 0,
+     "3": 0
+    }
+   },
+   "leaves": {
+    "billboard": "double",
+    "angle": 30,
+    "count": 24,
+    "start": 0.05,
+    "size": 3.1,
+    "sizeVariance": 0.35,
+    "alphaTest": 0.5
+   }
+  },
+  "leafTintNote": "typical measured broadleaf albedo, linear ≈(0.04,0.09,0.03) (orchestrator decision 2026-12-10; e.g. LOPEX/ANGERS leaf reflectance, green peak ~0.1); scan mean linear [0.117, 0.169, 0.006] × tint",
+  "twig": "plane",
+  "barkShade": 0.55
+ },
+ "chestnut": {
+  "name": "칠엽수 (Aesculus turbinata) — 빽빽한 둥근 돔",
+  "height": 11,
+  "crownBase": 4.5,
+  "leafCell": 1,
+  "leafTint": [
+   0.371,
+   0.485,
+   0.824
+  ],
+  "ez": {
+   "seed": 4409,
+   "type": "deciduous",
+   "branch": {
+    "levels": 3,
+    "angle": {
+     "1": 45,
+     "2": 45,
+     "3": 40
+    },
+    "children": {
+     "0": 9,
+     "1": 6,
+     "2": 2
+    },
+    "force": {
+     "direction": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+     },
+     "strength": 0
+    },
+    "gnarliness": {
+     "0": 0.04,
+     "1": 0.12,
+     "2": 0.15,
+     "3": 0.1
+    },
+    "length": {
+     "0": 34,
+     "1": 18,
+     "2": 12,
+     "3": 6
+    },
+    "radius": {
+     "0": 2.2,
+     "1": 0.55,
+     "2": 0.6,
+     "3": 0.8
+    },
+    "sections": {
+     "0": 12,
+     "1": 9,
+     "2": 6,
+     "3": 3
+    },
+    "segments": {
+     "0": 10,
+     "1": 6,
+     "2": 4,
+     "3": 3
+    },
+    "start": {
+     "1": 0.5,
+     "2": 0.2,
+     "3": 0.1
+    },
+    "taper": {
+     "0": 0.75,
+     "1": 0.55,
+     "2": 0.7,
+     "3": 0.75
+    },
+    "twist": {
+     "0": 0,
+     "1": 0.2,
+     "2": 0,
+     "3": 0
+    }
+   },
+   "leaves": {
+    "billboard": "double",
+    "angle": 30,
+    "count": 6,
+    "start": 0.35,
+    "size": 5.5,
+    "sizeVariance": 0.35,
+    "alphaTest": 0.5
+   }
+  },
+  "leafTintNote": "typical measured broadleaf albedo, linear ≈(0.04,0.09,0.03) (orchestrator decision 2026-12-10; e.g. LOPEX/ANGERS leaf reflectance, green peak ~0.1); scan mean linear [0.108, 0.185, 0.036] × tint",
+  "twig": "chestnut",
+  "barkShade": 0.55,
+  "habitNote": "pruned Seoul street 칠엽수: clear trunk ~4.5 m, open crown (p25 194 photo, first tree 9.8 m: first limbs 4–5 m, crown ~6 m wide) — 2026-12-10",
+  "leafNote": "palmate card (twig-cards.py: 5-7 leaflets 0.22 m, aspect 2.6, card 0.9 m) — 2026-12-10 p25 review"
+ },
+ "pine": {
+  "name": "소나무 (Pinus densiflora) — 붉은 줄기가 길게 맨몸, 위에 가지 몇이 비스듬히 퍼져 납작하고 들쭉날쭉한 층 수관 (사진 12번 0°, 9번 194°)",
+  "height": 9,
+  "crownBase": 4.5,
+  "leafCell": 2,
+  "bark": "pine_bark",
+  "leafTint": [
+   0.5,
+   0.5,
+   0.7
+  ],
+  "lod1Keep": 0.4,
+  "barkV": 3,
+  "ez": {
+   "seed": 5501,
+   "type": "deciduous",
+   "branch": {
+    "levels": 3,
+    "angle": {
+     "1": 72,
+     "2": 35,
+     "3": 30
+    },
+    "children": {
+     "0": 6,
+     "1": 4,
+     "2": 3
+    },
+    "force": {
+     "direction": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+     },
+     "strength": 0.004
+    },
+    "gnarliness": {
+     "0": 0.18,
+     "1": 0.25,
+     "2": 0.2,
+     "3": 0.1
+    },
+    "length": {
+     "0": 30,
+     "1": 18,
+     "2": 8,
+     "3": 4
+    },
+    "radius": {
+     "0": 1.6,
+     "1": 0.5,
+     "2": 0.6,
+     "3": 0.8
+    },
+    "sections": {
+     "0": 12,
+     "1": 8,
+     "2": 5,
+     "3": 3
+    },
+    "segments": {
+     "0": 8,
+     "1": 5,
+     "2": 3,
+     "3": 3
+    },
+    "start": {
+     "1": 0.66,
+     "2": 0.35,
+     "3": 0.3
+    },
+    "taper": {
+     "0": 0.7,
+     "1": 0.6,
+     "2": 0.7,
+     "3": 0.75
+    },
+    "twist": {
+     "0": 0.1,
+     "1": 0.2,
+     "2": 0,
+     "3": 0
+    }
+   },
+   "leaves": {
+    "billboard": "double",
+    "angle": 80,
+    "count": 6,
+    "start": 0.55,
+    "size": 2.6,
+    "sizeVariance": 0.4,
+    "alphaTest": 0.5
+   }
+  },
+  "barkShade": 0.7
+ },
+ "metasequoia": {
+  "name": "메타세쿼이아 (Metasequoia glyptostroboides) — 곧은 줄기가 꼭대기까지, 짧고 가는 가지가 촘촘히 수평으로, 좁은 원뿔",
+  "height": 18,
+  "crownBase": 2,
+  "leafCell": 2,
+  "bark": "pine_bark",
+  "leafTint": [
+   0.696,
+   1,
+   1
+  ],
+  "barkShade": 0.6,
+  "barkV": 3,
+  "ez": {
+   "seed": 6601,
+   "type": "evergreen",
+   "branch": {
+    "levels": 2,
+    "angle": {
+     "1": 80,
+     "2": 40
+    },
+    "children": {
+     "0": 40,
+     "1": 6
+    },
+    "force": {
+     "direction": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+     },
+     "strength": 0
+    },
+    "gnarliness": {
+     "0": 0.01,
+     "1": 0.05,
+     "2": 0.1
+    },
+    "length": {
+     "0": 60,
+     "1": 12,
+     "2": 4
+    },
+    "radius": {
+     "0": 1.6,
+     "1": 0.35,
+     "2": 0.5
+    },
+    "sections": {
+     "0": 20,
+     "1": 6,
+     "2": 3
+    },
+    "segments": {
+     "0": 8,
+     "1": 4,
+     "2": 3
+    },
+    "start": {
+     "1": 0.08,
+     "2": 0.2
+    },
+    "taper": {
+     "0": 0.9,
+     "1": 0.7,
+     "2": 0.7
+    },
+    "twist": {
+     "0": 0,
+     "1": 0,
+     "2": 0
+    }
+   },
+   "leaves": {
+    "billboard": "double",
+    "angle": 50,
+    "count": 6,
+    "start": 0.1,
+    "size": 3,
+    "sizeVariance": 0.4,
+    "alphaTest": 0.5
+   }
+  },
+  "leafTintNote": "low end of measured green-leaf reflectance (orchestrator block 2026-12-10): scan linear (0.092,0.156,0.031) × tint → ≈(0.026,0.050,0.020)"
+ },
+ "zelkovaM": {
+  "name": "느티나무 성목 (Zelkova serrata, mature) — 둥근 돔: 낮은 수관 아래(2–2.5 m), 짧게 보이는 줄기, 굵은 가지가 넓게 퍼지고 2·3차 잔가지가 촘촘해 수관이 닫힘 (p2 띠·p12 광장 사진)",
+  "height": 14,
+  "crownBase": 2.3,
+  "leafCell": 0,
+  "leafTint": [
+   0.434,
+   0.578,
+   0.955
+  ],
+  "ez": {
+   "seed": 2909,
+   "type": "deciduous",
+   "branch": {
+    "levels": 3,
+    "angle": {
+     "1": 40,
+     "2": 48,
+     "3": 45
+    },
+    "children": {
+     "0": 9,
+     "1": 7,
+     "2": 9
+    },
+    "force": {
+     "direction": {
+      "x": 0,
+      "y": 1,
+      "z": 0
+     },
+     "strength": 0.012
+    },
+    "gnarliness": {
+     "0": 0.05,
+     "1": 0.12,
+     "2": 0.15,
+     "3": 0.1
+    },
+    "length": {
+     "0": 12,
+     "1": 32,
+     "2": 14,
+     "3": 7
+    },
+    "radius": {
+     "0": 2.6,
+     "1": 0.55,
+     "2": 0.6,
+     "3": 0.8
+    },
+    "sections": {
+     "0": 10,
+     "1": 9,
+     "2": 6,
+     "3": 3
+    },
+    "segments": {
+     "0": 10,
+     "1": 6,
+     "2": 4,
+     "3": 3
+    },
+    "start": {
+     "1": 0.35,
+     "2": 0.2,
+     "3": 0.05
+    },
+    "taper": {
+     "0": 0.7,
+     "1": 0.55,
+     "2": 0.7,
+     "3": 0.75
+    },
+    "twist": {
+     "0": 0,
+     "1": 0.2,
+     "2": 0,
+     "3": 0
+    }
+   },
+   "leaves": {
+    "billboard": "double",
+    "angle": 30,
+    "count": 50,
+    "start": 0,
+    "size": 3.1,
+    "sizeVariance": 0.35,
+    "alphaTest": 0.5
+   }
+  },
+  "leafTintNote": "typical measured broadleaf albedo, linear ≈(0.04,0.09,0.03) (orchestrator decision 2026-12-10; e.g. LOPEX/ANGERS leaf reflectance, green peak ~0.1); scan mean linear [0.092, 0.156, 0.031] × tint",
+  "twig": "zelkova",
+  "barkShade": 0.55,
+  "lod1Keep": 0.45
+ }
+}

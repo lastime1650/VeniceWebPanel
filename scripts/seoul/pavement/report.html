@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서울 노면표시 · 같은 위치에서 본 변화</title>
+<style>
+*{box-sizing:border-box}body{background:#101619;color:#ebf0ee;margin:0;font:15px/1.65 system-ui,'Malgun Gothic',sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1230px,94%);margin:32px auto 70px}h1,h2,p{margin:0}h1{font-size:clamp(23px,3.4vw,40px);letter-spacing:-.05em;line-height:1.25}h2{font-size:21px;margin:30px 0 10px}
+a{color:#a0ddd2;text-underline-offset:.24em}header,nav,.tools{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}small,.caption,p{color:#a7b7bb}
+.eyebrow{color:#f5c556;letter-spacing:.14em;font:bold 12px monospace;margin:0 0 10px}
+button,select,input{accent-color:#f5c556;font:inherit}button,select{background:#1a2429;border:1px solid #394a50;padding:8px 13px;color:inherit;border-radius:6px;cursor:pointer}button:hover,button:focus-visible,select:focus-visible{border-color:#f5c556}button[aria-pressed=true]{background:#efc45d;color:#14191b;border-color:#efc45d}
+nav{margin:25px 0 13px}.stage{position:relative;width:100%;aspect-ratio:1280/760;overflow:hidden;background:#060809;border-radius:8px;isolation:isolate}
+.stage img{position:absolute;width:100%;height:100%;inset:0;user-select:none}
+#bar{position:absolute;inset:0 auto 0 50%;width:2px;background:#f5c556;pointer-events:none}
+#bar:before{content:'↔';border-radius:50%;position:absolute;top:50%;left:1px;transform:translate(-50%,-50%);background:#f5c556;color:#181c1e;font-weight:bold;text-align:center;line-height:36px;width:36px}
+#slider{position:absolute;inset:0;width:100%;height:100%;cursor:ew-resize;opacity:0;margin:0}
+.stage:focus-within{outline:2px solid #d5aa41}
+.badge{position:absolute;top:15px;background:#10171bde;border-radius:4px;padding:4px 12px;font-size:13px}#old{left:14px}#new{right:14px}
+#notes{font-size:17px;color:#fff;max-width:860px;word-break:keep-all}
+footer{border-top:1px solid #39454b;margin-top:30px;padding-top:15px}
+.tools{margin-top:13px}
+nav>div,.tools>div{display:flex;gap:6px;align-items:center}
+.nums{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-top:25px;padding:19px 0;border-block:1px solid #36434a}
+.nums strong{font-size:24px;font-weight:580;color:#f0c55c;display:block}
+.scroll{overflow:auto}table{border-collapse:collapse;min-width:700px;width:100%;text-align:right}th,td{padding:8px 12px;border-bottom:1px solid #29363e}th{text-align:right;color:#aec4c7;font-size:13px}th:first-child,td:first-child{text-align:left}
+details{margin:20px 0}summary{font-weight:bold;cursor:pointer}a+ a{margin-left:12px}
+@media(max-width:760px){.nums{grid-template-columns:repeat(2,1fr)}select{max-width:70vw}button{padding:7px 9px}body{font-size:14px}main{margin-top:18px}.badge{top:6px;padding:3px 7px;font-size:12px}}
+</style>
+<main>
+<header><div><div class="eyebrow">SEOUL / ROAD MARKINGS</div><h1>서울 노면표시 전후 비교</h1></div><small>Three.js · 흐린 낮 · 동일 시점</small></header>
+<nav><div><button id="prev" aria-label="이전 화면">←</button><select aria-label="검수 위치" id="scene"></select><button id="next" aria-label="다음 화면">→</button></div>
+<div><button id="before">변경 전</button><button id="split">나란히</button><button id="after">변경 후</button></div></nav>
+<div class="stage"><img id="im1" alt="변경 전"><img id="im2" alt="변경 후"><span class="badge" id="old">변경 전</span><span class="badge" id="new">배포본</span><div id="bar"></div><input type="range" min="0" max="100" value="50" id="slider" aria-label="변경 전 화면 비율"></div>
+<section class="tools"><p id="notes"></p><div><a id="dev">개발 화면</a><a id="full">배포 원본</a></div></section>
+<p id="info" class="caption"></p>
+<div class="nums"><span>원본 타일<strong>691개</strong></span><span>흰 줄이 겹친 횡단보도<strong>865쌍 → 0쌍</strong></span><span>남긴 화살표 중 방향 반전<strong>98개</strong></span><span>타일 경계에서 소유권 복구<strong>2,574개</strong></span></div>
+<h2>검사 범위</h2>
+<p>서울 전역과 경계 외곽을 포함한 도로 타일을 대조했습니다. 같은 높이의 횡단보도는 흰 줄의 교차 면적으로, 차선은 노면표시 구간과 폭으로 검사했습니다. 화살표 70,403개 중 70,178개를 차로 진행 방향과 대조했습니다. 구별 표에는 서울 경계 안에 대표점이 있는 항목을 집계했습니다.</p>
+<p>방향을 확정할 수 없는 225개는 원래 방향을 유지했습니다. 서로 다른 자료가 상충하는 위치, 차로 중앙에 가까운 선, 좌표 오차가 남은 표시는 <a href="review.md">검토 기록</a>에서 구분합니다. 화면 검사는 8개 구 10곳의 16시점입니다.</p>
+<details open><summary>자치구별 원본과 보정 건수</summary>
+<div class="scroll"><table><thead><tr><th>자치구</th><th>원본 횡단보도</th><th>조정한 묶음</th><th>원본 화살표</th><th>각도 변경</th><th>반전 포함 수</th><th>도색 절단 구간</th><th>점선 위상 연결</th></tr></thead><tbody id="districts"></tbody></table></div></details>
+<details><summary>추가 대조 목록 · 262건</summary>
+<p>원본 번호나 판정 사유로 검색할 수 있습니다. 위치를 선택하면 이 컴퓨터에서 실행 중인 서울 지도의 해당 지점으로 이동합니다.</p>
+<label>항목 검색 <input id="query" type="search" placeholder="원본 번호 또는 판정 사유" style="font:inherit;padding:5px;margin:12px 0"></label>
+<span class="caption" id="ntotal"></span><div class="scroll" style="max-height:390px"><table><thead><tr><th>분류</th><th>원본 번호</th><th>종류</th><th>연결 기록</th><th>위치</th></tr></thead><tbody id="issues"></tbody></table></div></details>
+<h2>고정 화면 검증</h2>
+<div class="scroll"><table><thead><tr><th>대상</th><th>시점</th><th>렌더 간격 중앙값</th><th>그리기 호출</th><th>JS 힙</th><th>카메라 차이</th><th>오류</th></tr></thead><tbody id="stats"></tbody></table></div>
+<p>관측한 프레임 간격과 호출·힙 중앙값입니다. 장치 부하에 따라 달라지며 실사 일치도를 나타내지 않습니다.</p>
+<footer><a href="review.md">판정과 한계</a><a href="check.json">전수 검사</a><a href="exceptions.json">추가 대조</a><a href="checks.json">카메라와 측정값</a><a href="assets.json">배포 대조</a></footer>
+</main>
+<script>
+const {sites,check,summary,observations,pending}=__DATA__;
+const $=s=>document.getElementById(s),fmt=n=>Number(n??0).toLocaleString('ko-KR');
+const views=sites.flatMap(s=>(s.near?[0,1]:[0]).map(v=>({...s,key:s.id+'-'+v,v})));
+for(const s of views)$('scene').add(new Option(s.gu+' · '+s.label+' / '+(s.v?'눈높이':'상부'),s.key));
+function compare(n){
+ $('slider').value=n;$('im2').style.clipPath='inset(0 0 0 '+n+'%)';$('bar').style.left=n+'%';
+ $('old').hidden=n<14;$('new').hidden=n>86;$('bar').hidden=n===0||n===100;
+ for(const id of ['before','split','after'])$(id).setAttribute('aria-pressed',id===(n===100?'before':n===0?'after':'split'));
+}
+function show(key){
+ const s=views.find(v=>v.key===key)||views.find(v=>v.key==='right-1');
+ $('scene').value=s.key;
+ $('im1').src='baseline/'+s.key+'.png';$('im2').src='dist/'+s.key+'.png';
+ $('dev').href='checked/'+s.key+'.png';$('full').href=$('im2').src;
+ $('notes').textContent=observations[s.id];$('info').textContent=($('scene').selectedIndex+1)+' / '+views.length+'  ·  '+s.gu+'  ·  월드 X '+s.x+' m, Z '+s.z+' m';
+ history.replaceState(null,'','#'+s.key);
+}
+$('prev').onclick=()=>show(views[($('scene').selectedIndex-1+views.length)%views.length].key);
+$('next').onclick=()=>show(views[($('scene').selectedIndex+1)%views.length].key);
+$('slider').oninput=e=>compare(+e.target.value);
+$('scene').onchange=e=>show(e.target.value);
+$('before').onclick=()=>compare(100);$('split').onclick=()=>compare(50);$('after').onclick=()=>compare(0);
+const row=(id,cells)=>{const r=$(id).insertRow();for(const cell of cells)r.insertCell().textContent=cell};
+for(const k of Object.keys(check.districts).filter(k=>k!='outside').sort((a,b)=>a.localeCompare(b,'ko'))){
+ const d=check.districts[k];row('districts',[k,...['groups','zebraEdits','arrow','direction','flipped','cut','phase'].map(f=>fmt(d[f]))]);
+}
+for(const [label,k]of [['변경 전','baseline'],['개발본','checked'],['로컬 배포본','dist']]){
+ const d=summary[k];row('stats',[label,d.views,d.ms[1]+' ms',fmt(d.calls[1]),fmt(d.heap[1])+' MiB',d.camera,d.errors.length]);
+}
+function pendingRows(){
+  const term=$('query').value.trim().toLowerCase(),list=pending.filter(r=>r.join(' ').toLowerCase().includes(term));
+  $('ntotal').textContent=list.length+'건';$('issues').replaceChildren();
+  for(const [group,id,kind,x,z,source]of list){
+    const r=$('issues').insertRow();
+    for(const value of [group,id,kind,source])r.insertCell().textContent=value;
+    const a=document.createElement('a'),lat=37.5025-z/110574,lng=127.115+x/(111320*Math.cos(37.5025*Math.PI/180));
+    a.textContent=lat.toFixed(6)+', '+lng.toFixed(6);
+    a.target='_blank';a.rel='noopener';
+    a.href='http://localhost:3847/maplab/?light=replica&photoreal=1&weather=overcast&flare=0&at='+lat+','+lng;
+    r.insertCell().append(a);
+  }
+}
+$('query').oninput=pendingRows;
+pendingRows();show(location.hash.slice(1));compare(50);
+</script></html>

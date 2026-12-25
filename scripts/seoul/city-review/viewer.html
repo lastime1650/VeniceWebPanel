@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서울 실사 지도 · 현장 대조와 공백 검수</title>
+<style>
+:root{font:15px/1.6 "Segoe UI","Malgun Gothic",sans-serif;color:#182b32;background:#f0f3f4;--teal:#016c65;--line:#d3dddf;--dark:#112933}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}header{background:var(--dark);color:#fff;padding:21px 4vw 0}main,header>div{max-width:1536px;margin:auto}main{padding:19px 3vw}h1,h2,h3,p{margin:0}h1{font-size:clamp(23px,2.2vw,34px);letter-spacing:-1.5px;line-height:1.3}h2{font-size:21px;letter-spacing:-.8px}h3{font-size:16px}p,small{color:#4b616c}small{font-size:13px}a{color:#03635f;text-underline-offset:3px}button,select,input{font:inherit;color:inherit}button,select{background:white;cursor:pointer;border:1px solid var(--line);border-radius:5px;padding:7px 12px}button:hover,button:focus-visible{border-color:var(--teal)}button.active{background:#e0f3f0;border-color:#84b9ac;color:#00534e}button:disabled{opacity:.45;cursor:default}header small{color:#a3c0c5;font-weight:600}.brand{color:#8cdbc3;font-size:11px;letter-spacing:2.5px;font-weight:700}.row{display:flex;align-items:center;gap:9px;flex-wrap:wrap;justify-content:space-between}.tools{display:flex;align-items:center;gap:7px;flex-wrap:wrap}nav{display:flex;gap:23px;overflow:auto;margin-top:13px}nav button,nav button.active{border:0;background:transparent;padding:9px 1px;color:#bfd0d5;border-radius:0;border-bottom:3px solid transparent;white-space:nowrap}nav button.active{color:#fff;border-color:#6ad8b6}#stage{position:relative;background:#14242a;aspect-ratio:1280/760;overflow:hidden;isolation:isolate;touch-action:pan-y;user-select:none;border-radius:6px}#stage img{width:100%;height:100%;object-fit:contain;position:absolute;inset:0;pointer-events:none}#left{clip-path:inset(0 50% 0 0)}#line{position:absolute;top:0;bottom:0;width:2px;background:#fff;left:50%;pointer-events:none;box-shadow:0 0 4px #1119}#line::after{content:'‹ ›';position:absolute;background:#fff;color:var(--dark);border-radius:50%;font-size:22px;font-weight:700;text-align:center;width:38px;height:38px;line-height:36px;left:-18px;top:46%;box-shadow:0 1px 7px #0004}#range{cursor:ew-resize;position:absolute;inset:0;display:block;width:100%;height:100%;opacity:0;margin:0}#stage:focus-within{outline:3px solid #12a989}#stage b{position:absolute;top:12px;background:#0a1f27db;color:white;padding:4px 11px;font-size:13px;font-weight:600;border-radius:4px;pointer-events:none}#lt{left:12px}#rt{right:12px}.panel{background:white;border:1px solid var(--line);border-radius:9px;padding:17px;min-width:0}section{display:none}section.active{display:block}.view{display:grid;grid-template-columns:242px 1fr;gap:16px;align-items:start}.list{max-height:70vh;overflow:auto;margin:11px -5px 0;padding:0 5px}.list button{display:block;width:100%;text-align:left;margin:3px 0;padding:9px 10px;line-height:1.4;font-weight:600;font-size:14px;border:1px solid transparent}.list button small{display:block;font-size:11px;font-weight:400;color:#647983}.list button.active{border:1px solid #aad6cc}.list button:hover{background:#e8f2f2}.side select{width:100%}.viewtitle{margin-bottom:13px}.pill{color:var(--teal);font-weight:600;font-size:13px}.facts{margin:12px 0 7px;color:#2d4449;font-size:14px;display:flex;flex-wrap:wrap;gap:12px}.facts strong{font-variant-numeric:tabular-nums;color:#034d4e}#intro{margin-bottom:18px;display:grid;grid-template-columns:repeat(5,1fr);gap:9px}.metric{border-left:2px solid #94aaa9;padding:0 10px}.metric strong{display:block;font-size:clamp(19px,1.8vw,28px);letter-spacing:-.7px;line-height:1.2;font-weight:650;font-variant-numeric:tabular-nums}.metric small{font-size:12px}#detail{margin-top:10px;font-size:14px}.note{margin-top:12px;border-top:1px solid var(--line);padding-top:10px;font-size:13px;line-height:1.75}.note a{margin-right:9px}.canvaswrap{position:relative;max-width:740px;margin:12px auto}canvas{width:100%;display:block;background:#172a33;border-radius:6px}#map{cursor:crosshair;image-rendering:pixelated}#mapbody{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(270px,1fr);gap:22px;align-items:start}.asidebox{padding:15px 0;border-top:1px solid var(--line)}.asidebox p{font-size:14px}.asidebox button{text-align:left;margin-top:6px}#legend{display:flex;flex-wrap:wrap;gap:11px;margin:6px 0;font-size:13px}#legend i{display:inline-block;width:11px;height:11px;margin-right:5px;border-radius:2px}.scroll{overflow:auto;max-height:71vh}table{border-collapse:collapse;width:100%;font-size:14px;text-align:right;font-variant-numeric:tabular-nums}th,td{padding:8px 10px;border-bottom:1px solid #e5ebec;white-space:nowrap}td:first-child,th:first-child{text-align:left}th{background:#f1f5f6;position:sticky;top:0}th button,td button{background:none;border:none;text-align:inherit;padding:0}td button{color:var(--teal);font-weight:bold;text-decoration:underline;text-underline-offset:3px}tr:hover td{background:#f3f8f8}#overlay{max-width:680px;margin:12px auto}#overlay canvas{aspect-ratio:1}label{white-space:nowrap;cursor:pointer}input[type=checkbox]{accent-color:var(--teal)}.guide{display:grid;grid-template-columns:1fr 1fr;gap:25px}.guide h3{margin:17px 0 5px;color:var(--teal)}.guide p{line-height:1.86}footer{padding:16px 0;color:#597079;font-size:12px}a:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid #1bb79e;outline-offset:2px}
+@media(max-width:880px){.view{grid-template-columns:1fr}.list{display:flex;max-height:90px;overflow-x:auto}.list button{min-width:max-content}.side.panel{padding:10px}.panel{padding:12px}#mapbody,.guide{grid-template-columns:1fr}#intro{grid-template-columns:repeat(3,1fr);gap:14px 3px}.metric{padding:0 6px}.metric small{font-size:11px}.guide{gap:0}#stage b{font-size:11px;top:4px;padding:2px 6px}.tools select{max-width:100%}nav{gap:16px}body{font-size:14px}header small{font-size:12px}#stage #line::after{width:28px;height:28px;left:-13px;line-height:25px}}
+dialog{max-width:min(700px,94vw);max-height:94vh;overflow:auto;border:0;border-radius:10px;color:inherit;padding:16px}dialog::backdrop{background:#031821b7}#gridAir{max-width:min(72vh,100%);margin:10px auto}#showRegion{background:#e2f4f0;color:#005750;margin:10px 0 0}#compareCell label{font-size:13px}#compareCell h2{font-size:18px}
+</style>
+</head>
+<body>
+<header><div><div class="row"><div><div class="brand">SEOUL &nbsp;/&nbsp; MAPLAB</div><h1>서울 실사 지도 검수</h1></div><small>2026. 12. 13. &nbsp; · &nbsp; 서울 25개 구 &nbsp; · &nbsp; 로컬 검수용</small></div>
+<nav><button class="active" data-tab="review">장면 비교</button><button data-tab="density">공백 지도</button><button data-tab="table">구별 집계</button><button data-tab="findings">판정 근거</button></nav></div></header>
+<main>
+<div id="intro"></div>
+<section class="active" id="review"><div class="view">
+<aside class="panel side"><select id="gu" aria-label="구 선택"></select><div class="list" id="list"></div></aside>
+<div class="panel">
+<div class="row viewtitle"><div><div id="sub" class="pill"></div><h2 id="title"></h2></div><div class="tools"><select aria-label="비교 대상" id="mode"><option value="old">변경 전과 비교</option><option value="street">거리뷰와 비교</option><option value="photo">항공사진과 윤곽</option><option value="dev">개발·배포본 비교</option><option value="new">변경 후 전체 보기</option></select><button id="prev" aria-label="이전 시점">‹</button><button id="next" aria-label="다음 시점">›</button></div></div>
+<div id="stage"><img id="right" alt="재구축한 장면"><img id="left" alt="대조 장면"><input id="range" aria-label="비교 경계" type="range" min="0" max="100" value="50"><div id="line"></div><b id="lt"></b><b id="rt"></b></div>
+<div id="ortho" hidden><div class="tools"><label><input id="o1" type="checkbox" checked>건물·동번호</label><label><input id="o2" type="checkbox" checked>가로수와 수관 후보</label><label><input id="o3" type="checkbox">공개 시설물</label><label><input id="o4" type="checkbox">사진만</label></div><div id="overlay"><canvas width="768" height="768" id="air"></canvas></div><small id="airLegend"></small></div>
+<div id="stats" class="facts"></div><p id="detail"></p><div class="note" id="jump"></div>
+</div></div></section>
+<section id="density"><div class="panel">
+<div class="row"><h2>200m 격자별 원자료</h2><select id="layer" aria-label="지도 항목"><option value="gap">빈 격자의 토지피복</option><option value="sparse">시가지 건물 면적 비율 · 99칸</option><option value="buildings">건물 밀도</option><option value="apartments">아파트 수</option><option value="guessedHeight">높이 추정 건물</option><option value="airMiss">항공 지붕 미검출</option><option value="streetTrees">등록 가로수</option><option value="crests">수관 국소 최댓값</option><option value="openFacilities">공개 시설물</option><option value="green">녹지·농지 비중</option></select></div>
+<div id="mapbody"><div><div id="legend"></div><div class="canvaswrap"><canvas width="960" height="800" id="map" aria-label="서울 지도에서 200m 격자 선택"></canvas></div></div>
+<div><div class="asidebox"><div id="cell"></div><button id="showRegion" hidden>항공사진과 격자 경계 확인</button></div><div class="asidebox"><h3>시가지가 넓은 공백 3곳</h3><p>강동구 한 타일에 모여 있습니다. 항공사진 일부가 없어 검토 대상으로 남겼습니다.</p><div id="gaps"></div></div><div class="asidebox"><h3>건물 비율이 낮은 시가지</h3><p>시가지가 25% 이상이고 건물 중심이 10건 미만인 99칸에서 경계를 넘는 건물을 포함해 건물 면적을 대조했습니다. 면적 비율이 10% 미만인 19칸을 하나씩 확인할 수 있습니다.</p><select id="thin" style="max-width:100%;margin-top:8px" aria-label="저밀도 시가지"><option value="">시가지 표본 19칸</option></select></div><div class="asidebox"><p>경계 안에 있는 건물 중심, 가로수, 공개 시설물, 지하철 출입구와 선별한 거리 시설물이 모두 0건인 격자를 분류했습니다. 도로·터널·수목이 있는 격자도 포함됩니다. 격자 위를 움직이거나 눌러 수치를 확인하세요.</p></div></div></div>
+</div></section>
+<section id="table"><div class="panel"><h2>구별 자료와 확인이 필요한 항목</h2><p>열 제목을 누르면 정렬됩니다. 구 이름을 선택하면 해당 구의 화면으로 이동합니다.</p><div class="scroll"><table id="guTable"></table></div><div class="note">수치는 각 객체 기준점이 구 경계 안에 드는 원자료 건수입니다. 아파트 수는 세대 수와 다릅니다. 동번호는 GIS·국토지리정보원에서 추가 대조한 수치이며, 항공 지붕 미검출은 가림이나 촬영 시차도 포함합니다.</div></div></section>
+<section id="findings"><div class="panel"><h2>무엇을 확인했나</h2><div class="guide" id="notes"></div></div></section>
+<dialog id="compareCell" aria-labelledby="gridTitle"><div class="row"><h2 id="gridTitle"></h2><button id="gridClose">닫기</button></div><div class="tools"><label><input id="buildOutline" type="checkbox" checked>외곽선·동번호</label><label><input id="plants" type="checkbox" checked>가로수와 수관</label><label><input id="furniture" type="checkbox">공개 시설물</label><label><input id="showGrid" type="checkbox" checked>200m 경계</label></div><canvas id="gridAir" width="768" height="768"></canvas><small id="gridLegend"></small></dialog>
+<footer>건물·도로 국토교통부, 국토지리정보원, OpenStreetMap 기여자 &nbsp; · &nbsp; 지표 환경부 토지피복지도 2025 &nbsp; · &nbsp; 식생 서울시, 산림청, WRI &amp; Meta CHM (Maxar, CC BY 4.0) &nbsp; · &nbsp; 대조 사진 서울시 스마트서울맵, 네이버 거리뷰</footer>
+</main>
+<script>
+const d=/*DATA*/null;
+const $=id=>document.getElementById(id),num=n=>Number(n).toLocaleString('ko-KR');
+const groups=d.a.gu,guList=groups.map(g=>g.name).sort((a,b)=>a.localeCompare(b,'ko'));
+const total=d.a.totals;
+$('intro').innerHTML=[[d.shots.length,'고정 시점'],[d.a.cells,'경계와 만난 격자'],[total.buildings,'건물 레코드'],[total.apartments,'아파트 레코드'],[total.dong,'대조한 동번호']].map(([n,t])=>'<div class="metric"><strong>'+num(n)+'</strong><small>'+t+'</small></div>').join('');
+function tab(k){
+  document.querySelectorAll('section').forEach(e=>e.classList.toggle('active',e.id===k));
+  document.querySelectorAll('nav button').forEach(e=>e.classList.toggle('active',e.dataset.tab===k));
+  if(k==='density')drawMap();
+}
+document.querySelectorAll('nav button').forEach(e=>e.onclick=()=>tab(e.dataset.tab));
+$('gu').innerHTML='<option value="">서울 전체</option>'+guList.map(g=>'<option>'+g+'</option>').join('');
+let selection=d.shots[0],visible=d.shots;
+function setGu(name){
+  $('gu').value=name;
+  visible=d.shots.filter(s=>!name||s.gu===name);
+  $('list').innerHTML='';
+  for(const s of visible){
+    const b=document.createElement('button');b.dataset.key=s.id;
+    b.innerHTML=s.name+'<small>'+s.gu+(s.ref?'　거리뷰':'')+'</small>';
+    b.onclick=()=>show(s);$('list').append(b);
+  }
+  if(visible.length)show(visible[0]);
+}
+$('gu').onchange=()=>setGu($('gu').value);
+function move(delta){
+  if(visible.length)show(visible[(visible.indexOf(selection)+delta+visible.length)%visible.length]);
+}
+$('prev').onclick=()=>move(-1);$('next').onclick=()=>move(1);
+$('range').oninput=()=>{
+  const v=$('range').value;
+  $('left').style.clipPath='inset(0 '+(100-v)+'% 0 0)';
+  $('line').style.left=v+'%';
+};
+function locationLink(x,z) {
+  const lat=37.5025-z/110574,lon=127.115+x/(111320*Math.cos(37.5025*Math.PI/180));
+  return '<a target="_blank" rel="noopener" href="http://localhost:3847/maplab/?light=replica&photoreal=1&weather=overcast&flare=0&at='+lat.toFixed(7)+','+lon.toFixed(7)+'">배포본에서 이 위치 열기 ↗</a>';
+}
+function insight(s) {
+  if(!s.ref)return s.observation;
+  return s.observation+' '+s.ref.date+' 네이버 거리뷰 · 방위 '+s.ref.pan+'°, 수직 화각 '+s.ref.fov+'°, 노면에서 '+s.ref.eye+'m 높이로 대조했습니다. 차량과 보행자는 이번 작업에서 제외했습니다.';
+}
+function show(s) {
+  selection=s;
+  const ref=!!s.ref;
+  const m=$('mode');
+  m.querySelector('[value=street]').disabled=!ref;
+  m.querySelector('[value=dev]').disabled=d.mode!=='dist';
+  if(!ref&&m.value==='street')m.value='old';
+  for(const b of $('list').children){
+    b.classList.toggle('active',b.dataset.key===s.id);
+    if(b.dataset.key===s.id){
+      const a=b.getBoundingClientRect(),host=$('list'),r=host.getBoundingClientRect();
+      if(a.bottom>r.bottom||a.top<r.top)host.scrollTop+=a.top-r.top-25;
+      if(a.right>r.right||a.left<r.left)host.scrollLeft+=a.left-r.left-15;
+    }
+  }
+  $('title').textContent=s.name;
+  $('sub').textContent=s.gu+'　·　'+(visible.indexOf(s)+1)+' / '+visible.length;
+  const ortho=m.value==='photo',single=m.value==='new';
+  $('stage').hidden=ortho;$('ortho').hidden=!ortho;
+  $('stage').style.aspectRatio=ref?'1400 / 860':'1280 / 760';
+  $('right').src=d.mode+'/'+s.id+'.jpg';
+  $('left').src=m.value==='street'?'../../'+s.ref.file:(m.value==='dev'?'final':'baseline')+'/'+s.id+'.jpg';
+  $('lt').textContent=m.value==='street'?'네이버 거리뷰':m.value==='dev'?'개발본':'변경 전';
+  $('rt').textContent=d.mode==='dist'?'배포본':'개발본';
+  for(const k of ['left','line','range','lt'])$(k).hidden=single;
+  $('range').oninput();
+  $('stats').innerHTML=[['상세 구역',s.chunk+'칸'],['원경 건물',num(s.distant)],['배치한 수관',num(s.planted)],['변경 전후 FPS',s.prior.toFixed(1)+' → '+s.fps.toFixed(1)]].map(a=>'<span>'+a[0]+' <strong>'+a[1]+'</strong></span>').join('');
+  $('detail').textContent=insight(s);
+  $('jump').innerHTML=locationLink(s.pose[4],s.pose[6])+'<a href="#'+s.id+'/'+m.value+'">이 장면 링크</a>'+'<a target="_blank" href="'+d.mode+'/'+s.id+'.jpg">변경 후 원본</a><a target="_blank" href="baseline/'+s.id+'.jpg">변경 전 원본</a>'+(ref?'<a target="_blank" href="../../'+s.ref.file+'">거리뷰 원본</a>':'')+'<br>수치는 카메라 주변에 로딩한 구역의 합계입니다. 원경과 수관 수에는 화면 밖 객체도 포함됩니다.';
+  if(ortho)drawAir();
+}
+$('mode').onchange=()=>show(selection);
+let nonce=0;
+async function drawAir(gridKey){
+  const region=typeof gridKey==='string';
+  const token=++nonce;
+  const plan=region?d.sparsePlans[gridKey]:d.plans[selection.id==='return'?'apt-apt':selection.id];
+  const legend=$(region?'gridLegend':'airLegend'),dest=$(region?'gridAir':'air');
+  const checked=n=>$(region?['','buildOutline','plants','furniture','showGrid'][n]:'o'+n).checked;
+  legend.textContent='';
+  const ctx=dest.getContext('2d');ctx.fillStyle='#273e48';ctx.fillRect(0,0,768,768);
+  const loaded=await Promise.all(plan.tiles.map(async ([key,x,y])=>{
+    const pic=new Image();pic.src='../satellite/rapid/13/'+key+'.png';
+    try{await pic.decode();return [pic,x,y];}catch{return null;}
+  }));
+  if(token!==nonce)return;
+  for(const row of loaded)if(row)ctx.drawImage(...row);
+  if(region||!checked(4)){
+    if(checked(1))for(const [rings,kind,fl,year,id] of plan.buildings){
+      ctx.beginPath();
+      for(const ring of rings){
+        for(let j=0;j<ring.length;j+=2)j?ctx.lineTo(ring[j],ring[j+1]):ctx.moveTo(ring[0],ring[1]);
+        ctx.closePath();
+      }
+      ctx.strokeStyle=year>2020?'#ff977e':kind===1?'#f8de72':'#eaffff';ctx.lineWidth=kind===1?1.9:1;ctx.stroke();
+      if(id){
+        const r=rings[0];let x=0,y=0;
+        for(let i=0;i<r.length;i+=2){x+=r[i];y+=r[i+1];}
+        x*=2/r.length;y*=2/r.length;
+        ctx.font='bold 14px Segoe UI';ctx.textAlign='center';ctx.lineWidth=4;ctx.strokeStyle='#162634';
+        ctx.strokeText(id,x,y);ctx.fillStyle='#ffe596';ctx.fillText(id,x,y);
+      }
+    }
+    for(const [key,color,r,show] of [['chm','#9bff9f',2.1,'o2'],['street','#2de2f2',3,'o2'],['fac','#ff9fdb',2.4,'o3']]){
+      if(!checked(+show[1]))continue;
+      ctx.fillStyle=color;ctx.beginPath();
+      for(const [x,y] of plan[key]){ctx.moveTo(x+r,y);ctx.arc(x,y,r,0,Math.PI*2);}
+      ctx.fill();
+    }
+  }
+  if(region&&checked(4)){
+    ctx.save();ctx.beginPath();
+    for(const [x,y] of plan.frame)ctx.lineTo(x,y);
+    ctx.closePath();ctx.strokeStyle='#001928';ctx.lineWidth=5;ctx.stroke();
+    ctx.strokeStyle='#ff8737';ctx.lineWidth=3;ctx.setLineDash([17,7]);ctx.stroke();ctx.restore();
+  }
+  dest.dataset.loaded=String(loaded.filter(Boolean).length);
+  ctx.fillStyle='#132632df';ctx.fillRect(10,721,265,37);ctx.fillStyle='white';ctx.fillRect(21,739,100,3);
+  ctx.font='14px Segoe UI';ctx.textAlign='left';ctx.fillText('50m     서울시 항공영상',128,745);
+  legend.textContent=(region?'주황 점선은 200m 격자입니다. ':'')+'스마트서울맵 항공영상 · 북쪽 위 · 384m 폭 · 흰색 건물, 노랑 아파트, 산호색 2020년 이후, 연두 수관 후보, 하늘색 가로수, 분홍 시설물. 사진 시점은 2020년 전후로 추정합니다. 가려진 구역과 캐시가 없는 곳은 비워 두었습니다.';
+}
+for(let i=1;i<=4;i++)$('o'+i).onchange=drawAir;
+const rows=d.tiles.rows,fields=d.tiles.header,ix=k=>fields.indexOf(k);
+let pick=rows.find(r=>r[ix('gap')]==='urban');
+const loX=Math.min(...rows.map(r=>r[0])),loZ=Math.min(...rows.map(r=>r[1]));
+const W=Math.max(...rows.map(r=>r[0]))-loX+1,H=Math.max(...rows.map(r=>r[1]))-loZ+1;
+const colors={water:'#318aba',green:'#49b484',boundary:'#7a8593',urban:'#ff644f',open:'#f0bd5c','':'#264652'};
+const descriptions={green:'녹지·농지',water:'수면',boundary:'경계 일부',urban:'시가지 확인 필요',open:'교통·혼합 등', '':'등록 자료 있음'};
+const swatches=['#28444f','#285e6e','#25848b','#32ac9c','#9cd5a5','#f5d280'];
+const cap={buildings:150,apartments:9,guessedHeight:22,airMiss:90,streetTrees:80,crests:100,openFacilities:110,green:100};
+const map=$('map'),mc=map.getContext('2d'),unit=6;
+map.width=W*unit;map.height=H*unit;
+let lastLayer;
+const base=document.createElement('canvas');base.width=map.width;base.height=map.height;
+const ctx=base.getContext('2d');
+const intersect=new Map(d.overlap.map(r=>[r[0]+','+r[1],r]));
+const coverageColors=['#264652','#fb6550','#f3b949','#9ad0c0','#308e84'];
+function sparseClass(f) {
+  return !f?.[5]?0:!f[2]?1:f[4]<2?2:f[4]<10?3:4;
+}
+const sparseItems=rows.filter(r=>[1,2,3].includes(sparseClass(intersect.get(r[0]+','+r[1]))));
+sparseItems.sort((a,b)=>groups[a[2]].name.localeCompare(groups[b[2]].name,'ko')||a[1]-b[1]||a[0]-b[0]);
+for(const r of sparseItems){
+  const key=r[0]+','+r[1],a=intersect.get(key);
+  const label=a[2]?(a[4]===0?'0.01% 미만':a[4]+'%'):'겹침 없음';
+  $('thin').add(new Option(groups[r[2]].name+'　'+key+'　·　'+label,key));
+}
+$('thin').onchange=()=>{
+  const chosen=byPoint.get($('thin').value);
+  if(chosen){pick=chosen;$('layer').value='sparse';drawMap();}
+};
+const byPoint=new Map(rows.map(r=>[r[0]+','+r[1],r]));
+function drawMap(){
+  const k=$('layer').value;
+  if(lastLayer!==k){
+    lastLayer=k;
+    ctx.fillStyle='#122731';ctx.fillRect(0,0,map.width,map.height);
+    for(const r of rows){
+      const val=r[ix(k)];
+      ctx.fillStyle=k==='sparse'?coverageColors[sparseClass(intersect.get(r[0]+','+r[1]))]:k==='gap'?colors[val]:swatches[Math.min(5,Math.ceil(5*val/cap[k]))];
+      ctx.fillRect((r[0]-loX)*unit,(r[1]-loZ)*unit,unit,unit);
+    }
+    const items=k==='sparse'?coverageColors.map((c,i)=>[c,['검사 대상 밖','건물 없음 8','2% 미만 6','2~10% 미만 5','10% 이상 80'][i]]):k==='gap'?Object.entries(colors).map(([s,c])=>[c,descriptions[s]+(s?' '+num(d.a.gaps[s]):'')]):swatches.map((c,i)=>[c,i===5?'>'+cap[k]*.8:!i?'0':'≤'+Math.floor(cap[k]*i/5)]);
+    $('legend').innerHTML=items.map(([c,t])=>'<span><i style="background:'+c+'"></i>'+t+'</span>').join('');
+    ctx.fillStyle='#f0f6f4';ctx.font='16px Segoe UI';ctx.fillText('N ↑',15,28);
+    ctx.fillRect(15,base.height-20,5*unit,3);ctx.fillText('1 km',15+6*unit,base.height-14);
+  }
+  mc.drawImage(base,0,0);
+  const x=(pick[0]-loX+.5)*unit,y=(pick[1]-loZ+.5)*unit;
+  mc.beginPath();mc.arc(x,y,13,0,Math.PI*2);mc.lineWidth=2.5;mc.strokeStyle='white';mc.stroke();
+  const v=k=>pick[ix(k)],n=k=>num(v(k)),cx=pick[0]*200+100,cz=pick[1]*200+100;
+  const rec=intersect.get(pick[0]+','+pick[1]);
+  $('showRegion').hidden=!rec?.[5];
+  const overlay=rec?'<p><b>격자에 걸친 건물 '+num(rec[2])+'건</b><br>외곽선 합집합 '+num(rec[3])+' m² · '+(rec[2]&&rec[4]===0?'0.01% 미만':num(rec[4])+'%')+'</p>':'';
+  $('cell').innerHTML='<div class="pill">'+(groups[pick[2]]?.name||'경계')+'　·　격자 '+pick[0]+', '+pick[1]+'</div><h2>'+descriptions[v('gap')]+'</h2><p>서울 내 면적 '+n('area')+' m²<br>건물 '+n('buildings')+'건　아파트 '+n('apartments')+'건<br>높이 추정 '+n('guessedHeight')+'건　대조 동번호 '+n('dong')+'건<br>가로수 '+n('streetTrees')+'건　수관 후보 '+num(v('crests')+v('supports'))+'건<br>공개 시설물 '+n('openFacilities')+'건　출입구 '+n('exits')+'곳<br>주거·업무 등 '+n('urban')+'%　녹지·농지 '+n('green')+'%　물 '+n('water')+'%</p>'+overlay+locationLink(cx,cz);
+}
+$('layer').onchange=drawMap;
+let regionKey='';
+$('showRegion').onclick=()=>{
+  regionKey=pick[0]+','+pick[1];
+  $('gridTitle').textContent=groups[pick[2]].name+'　·　격자 '+regionKey;
+  $('compareCell').showModal();drawAir(regionKey);
+};
+for(const id of ['buildOutline','plants','furniture','showGrid'])$(id).onchange=()=>drawAir(regionKey);
+$('gridClose').onclick=()=>$('compareCell').close();
+function choose(e){
+  const r=map.getBoundingClientRect(),i=loX+Math.floor(W*(e.clientX-r.left)/r.width),j=loZ+Math.floor(H*(e.clientY-r.top)/r.height);
+  const item=byPoint.get(i+','+j);
+  if(item&&!$('compareCell').open){pick=item;$('thin').value=i+','+j;if($('thin').selectedIndex<0)$('thin').value='';drawMap();}
+}
+map.addEventListener('click',choose);map.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')choose(e)});
+for(const r of rows.filter(r=>r[ix('gap')]==='urban')){
+  const b=document.createElement('button');b.textContent=r[0]+', '+r[1]+' · '+r[ix('urban')]+'%';b.onclick=()=>{pick=r;$('layer').value='gap';$('thin').value=r[0]+','+r[1];drawMap();};
+  $('gaps').append(b,' ');
+}
+const cols={name:'자치구',buildings:'건물',apartments:'아파트',aptFloors:'아파트 층수',dong:'동번호',guessedHeight:'높이 추정',airMiss:'지붕 미검출',streetTrees:'가로수',crests:'수관 봉우리',supports:'연속 수관',openFacilities:'공개 시설',exits:'출입구'};
+let sortBy='name',order=1;
+function table(){
+  const sorted=groups.slice().sort((a,b)=>order*(sortBy==='name'?a.name.localeCompare(b.name,'ko'):a[sortBy]-b[sortBy]));
+  const th=Object.entries(cols).map(([key,value])=>'<th><button data-col="'+key+'">'+value+(key===sortBy?(order>0?' ▲':' ▼'):'')+'</button></th>').join('');
+  const tr=sorted.map(r=>'<tr>'+Object.keys(cols).map(k=>'<td>'+(k==='name'?'<button data-gu="'+r.name+'">'+r.name+'</button>':num(r[k]))+'</td>').join('')+'</tr>').join('');
+  $('guTable').innerHTML='<thead><tr>'+th+'</tr></thead><tbody>'+tr+'</tbody>';
+  document.querySelectorAll('[data-col]').forEach(e=>e.onclick=()=>{const k=e.dataset.col;order=k===sortBy?-order:k==='name'?1:-1;sortBy=k;table()});
+  document.querySelectorAll('[data-gu]').forEach(e=>e.onclick=()=>{tab('review');$('mode').value='old';setGu(e.dataset.gu)});
+}
+const facts=[
+ ['자료의 범위','서울 25개 구의 국토지리정보원 행정 경계를 사용했습니다. 건물은 바깥 링 꼭짓점의 평균 위치로 구를 배정했습니다. 지도에 보이는 시외 건물은 이 집계에서 제외됩니다. 하나의 건물이 여러 부속동·건물 부분으로 나뉠 수 있습니다.'],
+ ['아파트와 상가','단지명 중복과 임의 업종 표기를 줄이고 층수와 동번호를 대조했습니다. 밤고개로는 거리뷰가 있는 8개 동 19개 벽 구간을 따로 보정했습니다. 사진과 수직 오차가 남았습니다. 사진이 없는 면의 재료와 창 치수는 추정값입니다.'],
+ ['녹지와 포장','주거지 전체를 가리던 단색 면을 제거했습니다. 2024년 촬영 기반 토지피복지도에서 유도한 지표 정점과 기존 공원·도로를 함께 씁니다. 식생 높이의 기초 영상은 2018~2020년 자료로 이후 조성된 식재는 빠질 수 있습니다.'],
+ ['빈 격자 해석','도시 경계 안 면적이 1만 m² 미만이면 경계로 분류했습니다. 나머지는 5m 간격으로 토지피복을 표본화해 물이나 녹지·농지가 50% 이상이면 각각 분리했습니다. 주거·상업·공공·산업시설 등 25% 이상은 우선 확인 대상으로 남겼습니다.'],
+ ['건물 면적 대조','등록 자료가 비어 보인 2,723칸 중 93칸에는 이웃에서 넘어온 건물 일부가 있습니다. 시가지 저밀도 검사는 격자 안 서울 면적이 1만 m² 이상, 시가지 비중이 25% 이상, 건물 중심 10건 미만인 99칸을 따로 살폈습니다. 이 중 8칸에 건물 윤곽이 없었습니다. 공터·재개발·조사 시점 등 원인 대조가 필요합니다.'],
+ ['검증한 이음새','지표 타일의 접점 '+num(d.joins.vertices)+'개에서 재질과 음영 차이가 없었고 철로 '+num(d.road.railSeams)+'개 접점에서 좌표·표고·각도와 폭을 대조했습니다. 모든 시설물 접촉면이 검증된 것은 아닙니다.'],
+ ['도로와 원경','터널 94개 입구에서 차선이 이어집니다. 도색이 없는 일부 도로는 기록된 폭·차로 수에 근거한 추정입니다. 원경은 5.5m 이상 건물을 1.45km, 25.5m 이상 건물을 2.35km 안쪽의 격자까지 단순화합니다.'],
+ ['판정 범위','같은 시점의 기술 검사와 현장 실사 일치 판정을 구분합니다. 56개 화면은 표본이며 전체 건물 '+num(total.buildings)+'건 중 높이 추정 '+num(total.guessedHeight)+'건과 항공 지붕 미검출 '+num(total.airMiss)+'건이 남습니다. 나무 가림, 신축, 철거와 자료 시차가 섞인 수치입니다.'],
+ ['검수 기록',d.mode==='dist'&&d.results?'개발·배포본 각 '+d.results.shots+'개 시점에서 페이지·콘솔 오류와 누락 응답이 없었습니다. 배포본 FPS 중앙값 '+d.results.fps.median+', 최저 '+d.results.fps.min+'. 측정은 장면당 21개 프레임 간격의 짧은 표본입니다. '+(d.assets?'배포 파일 '+num(d.assets)+'개를 원본과 비교했습니다.':''):'개발본 검수 중입니다.']
+];
+$('notes').innerHTML=[facts.slice(0,4),facts.slice(4)].map(col=>'<div>'+col.map(([t,p])=>'<h3>'+t+'</h3><p>'+p+'</p>').join('')+'</div>').join('')+'<div class="note"><a href="findings.md">초기 진단</a><a href="review.md">검수 요약</a><a href="audit.json">구별 집계</a><a href="footprints.json">건물 면적</a><a href="joins.json">경계 검사</a><a href="network.md">도로·철도</a><a href="canopy/diagnosis.md">식생 기록</a></div>';
+function openLocation(){
+  const [name,mode]=location.hash.slice(1).split('/');
+  const shot=d.shots.find(item=>item.id===name);
+  if(shot){
+    tab('review');
+    if(!visible.includes(shot))setGu('');
+    $('mode').value=['old','new','photo'].includes(mode)||mode==='street'&&shot.ref||mode==='dev'&&d.mode==='dist'?mode:'old';
+    show(shot);
+  }else if(['density','table','findings'].includes(name))tab(name);
+}
+setGu('');table();openLocation();window.addEventListener('hashchange',openLocation);
+</script>
+</body></html>

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="UTF-8" /><title>수종 나무 만들기 (ez-tree)</title>
+<style>html,body{margin:0;background:#9cc3e6}canvas{display:block}</style></head>
+<body>
+<!-- scripts/seoul/tree-gen.mjs 가 엶: window.gen(options) → 가지·잎 기하(ez-tree, MIT) 배열 + 미리보기 그림. 재질은 지도 쪽(CC0)에서 입힘 -->
+<script type="module">
+import * as THREE from 'three';
+import { Tree } from '@dgreenheck/ez-tree';
+const r = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true }); r.setSize(900, 700); document.body.appendChild(r.domElement);
+const b64 = (a) => { const u = new Uint8Array(a.buffer, a.byteOffset, a.byteLength); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+window.gen = async (opt, leafUrl) => {
+  const t = new Tree(); Object.assign(t.options, opt.base ?? {});
+  for (const k of ['bark', 'branch', 'leaves']) if (opt[k]) for (const [kk, v] of Object.entries(opt[k])) t.options[k][kk] = typeof v === 'object' && !Array.isArray(v) ? { ...t.options[k][kk], ...v } : v;
+  if (opt.seed != null) t.options.seed = opt.seed; if (opt.type) t.options.type = opt.type;
+  t.generate();
+  // 색인을 Uint32 로 다시 달고 법선도 다시 (넘친 색인으로 계산된 법선은 6만5천 뒤 꼭짓점이 0 → 검게 보임)
+  t.leavesMesh.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(t.leaves.indices), 1)); t.branchesMesh.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(t.branches.indices), 1));
+  t.leavesMesh.geometry.computeVertexNormals(); t.branchesMesh.geometry.computeVertexNormals();
+  const out = {};
+  for (const [name, m, raw] of [['branches', t.branchesMesh, t.branches], ['leaves', t.leavesMesh, t.leaves]]) {
+    const g = m.geometry; out[name] = { pos: b64(new Float32Array(g.attributes.position.array)), nor: b64(new Float32Array(g.attributes.normal.array)), uv: b64(new Float32Array(g.attributes.uv.array)), idx: b64(new Uint32Array(raw.indices)), n: g.attributes.position.count, tris: raw.indices.length / 3 };   // ez-tree 빌드는 색인을 Uint16 으로 만들어 6만5천 넘는 꼭짓점에서 넘침 → 원래 배열에서
+  }
+  // 미리보기: 옆에서 (잎은 CC0 잎 카드로)
+  const scene = new THREE.Scene(); scene.background = new THREE.Color('#9cc3e6');
+  scene.add(new THREE.HemisphereLight('#dfeeff', '#55503f', 1.6)); const sun = new THREE.DirectionalLight('#fff4e0', 2.2); sun.position.set(30, 60, 20); scene.add(sun);
+  const lt = await new THREE.TextureLoader().loadAsync(leafUrl); lt.colorSpace = THREE.SRGBColorSpace;
+  const bm = new THREE.Mesh(t.branchesMesh.geometry, new THREE.MeshStandardMaterial({ color: '#5a5048' }));
+  const lm = new THREE.Mesh(t.leavesMesh.geometry, new THREE.MeshStandardMaterial({ map: lt, alphaTest: 0.5, side: THREE.DoubleSide, color: opt.previewTint ?? '#ffffff' }));
+  scene.add(bm, lm);
+  const bb = new THREE.Box3().setFromObject(lm).union(new THREE.Box3().setFromObject(bm)), sz = bb.getSize(new THREE.Vector3()), c = bb.getCenter(new THREE.Vector3());
+  const cam = new THREE.PerspectiveCamera(30, 900 / 700, 0.1, 5000); const d = Math.max(sz.x, sz.y) * 2.2; cam.position.set(c.x, c.y * 0.6, c.z + d); cam.lookAt(c.x, c.y, c.z);
+  r.render(scene, cam);
+  out.preview = r.domElement.toDataURL('image/jpeg', 0.85); out.size = [sz.x, sz.y, sz.z];
+  return out;
+};
+window.ready = true;
+</script></body></html>

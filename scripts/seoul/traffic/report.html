@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서울 교통시설 검수실</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2f4f0;color:#102b2a;font:15px/1.55 'Malgun Gothic',sans-serif;word-break:keep-all}
+header{background:#0c3433;color:white}main,.top{max-width:1160px;padding:20px clamp(12px,3vw,38px);margin:auto}
+.top,nav,.toolbar,.row,.pills{display:flex;gap:9px;flex-wrap:wrap;align-items:center}
+.top,.row{justify-content:space-between}h1{font-size:clamp(21px,2.6vw,30px);margin:0;letter-spacing:-.04em}h2{font-size:22px;margin:22px 0 6px}
+a{color:#11655b;text-underline-offset:4px}header a{color:#bdedde;font-size:14px;margin-left:12px}
+small,.muted{color:#4b6760}header small{letter-spacing:2px;color:#95d8c6}
+button,select,.pills a{font:inherit;font-weight:600;border-radius:6px;background:white;border:1px solid #bdceca;padding:7px 13px;cursor:pointer;color:#163834;max-width:100%;text-decoration:none}
+button[aria-pressed=true],button:hover,.pills a:hover{color:white;background:#126859;border-color:#126859}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #e5963d}
+.toolbar{margin:12px 0}.toolbar select{flex:1;min-width:140px}
+figure{margin:0}#stage{position:relative;overflow:hidden;background:#122922;border-radius:10px;aspect-ratio:1280/760;--x:50%}
+#stage img{display:block;position:absolute;inset:0;width:100%;height:100%}#prevImage{clip-path:inset(0 calc(100% - var(--x)) 0 0)}
+#cut{position:absolute;left:var(--x);height:100%;width:2px;top:0;background:#fff;box-shadow:0 0 5px #113}
+#cut:after{content:'‹ ›';position:absolute;top:48%;left:-17px;text-align:center;font-size:21px;font-weight:bold;background:white;color:#172d26;border-radius:50%;width:36px;height:36px}
+#slide{cursor:ew-resize;opacity:0;position:absolute;inset:0;width:100%;height:100%;margin:0}#stage:focus-within{outline:3px solid #e5963d}
+.badge{position:absolute;top:12px;left:12px;background:#102823df;color:white;padding:4px 10px;border-radius:5px;font-size:13px;pointer-events:none}
+#right{left:auto;right:12px;background:#0b6053ec}
+.stats,.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr))}
+.stats{margin:4px 0 18px}article,details{background:white;border:1px solid #d3dfd9;padding:14px;border-radius:9px}
+article b{display:block;font-size:24px;line-height:1.3;font-variant-numeric:tabular-nums;letter-spacing:-.04em}
+.grid img,details img{display:block;width:100%;max-width:1000px;border-radius:6px;margin:0 auto 8px}.grid figcaption{margin-bottom:7px;font-size:14px}
+summary{font-size:17px;font-weight:bold;cursor:pointer}details{margin:15px 0}details[open] summary{margin-bottom:14px}
+.scroll{overflow:auto}table{width:100%;white-space:nowrap;border-collapse:collapse;font-variant-numeric:tabular-nums}td,th{text-align:right;border-bottom:1px solid #dce5dd;padding:7px 11px;font-size:14px}td:first-child,th:first-child{text-align:left}
+#hint{font-size:14px;min-height:24px;margin-top:7px}#site{font-size:17px;overflow-wrap:anywhere}
+[hidden]{display:none!important}@media(max-width:650px){.stats{grid-template-columns:1fr 1fr;gap:6px}.stats article{padding:10px}.stats b{font-size:19px}article small{font-size:12px}button,select,.pills a{font-size:13px;padding:6px 9px}.grid{grid-template-columns:1fr 1fr}nav a{margin-left:0}}
+</style>
+<header><div class="top"><div><small>SEOUL　 /　 THREE.JS</small><h1>서울 교통시설 검수실</h1></div>
+<nav><a href="ledger.html">표지 검색</a><a href="#assets">도안과 모델</a><a href="#districts">구별 집계</a><a href="review.md">판정 근거</a></nav></div></header>
+<main>
+<div class="stats" id="stats"></div>
+<div class="row"><strong id="site"></strong><small id="number"></small></div>
+<div class="toolbar">
+<button id="back" aria-label="이전 장소">←</button><select id="where" aria-label="장소"></select><button id="next" aria-label="다음 장소">→</button>
+<button id="close">근접</button><button id="eye">눈높이</button></div>
+<figure><div id="stage"><img id="current" alt="개선된 지도"><img id="prevImage" alt="비교 지도"><div id="cut"></div>
+<span class="badge" id="left"></span><span class="badge" id="right"></span><input type="range" value="50" id="slide" aria-label="두 화면 사이 경계"></div>
+<figcaption id="hint"></figcaption></figure>
+<div class="row"><div class="toolbar">
+<button id="compare">변경 전과 배포본</button><button id="both">개발본과 배포본</button><button id="only">배포본 전체</button></div><a id="full" target="_blank">원본 크기로 열기 ↗</a></div>
+<p class="muted">기존 10곳은 같은 카메라에서 작업 전후를 비교합니다. 추가 7곳은 개발본과 로컬 배포본을 대조합니다. 선을 드래그하거나 슬라이더에 초점을 두고 방향키로 조절할 수 있습니다.</p>
+<h2 id="assets">도안과 부품</h2>
+<p>원자료에서 확인한 도안 번호와 명시된 숫자만 사용합니다. 색인에는 지도에 배치되지 않은 도안도 있습니다. 표지 종류별 수록 여부와 현장 일치 여부는 따로 봅니다.</p>
+<details id="catalog"><summary>교통안전표지 도안 보기</summary><a href="catalog.png"><img src="catalog.png" alt="번호별 교통안전표지 도안"></a><a href="sources.json">도안별 출처와 원본 해시</a></details>
+<details id="guides"><summary>설치 자료와 대조한 안내표지 예시</summary><div class="grid" id="gs"></div></details>
+<details id="models" open><summary>조명과 카메라의 입체 부품</summary><div class="grid" id="ms"></div><small>부품 검수용 단독 렌더입니다. 이동식 장비는 고정 배치하지 않았습니다.</small></details>
+<h2 id="districts">25개 구의 원자료와 배치 후보</h2>
+<p>지도에 넣을 수 있는 행을 구별로 셌습니다. 같은 지주에 표지가 여러 개 부착될 수 있고 실제 화면에서는 중복, 지형, 충돌 조건에 따라 추가로 제외됩니다.</p>
+<div class="scroll"><table><thead><tr><th>지역</th><th>안전표지</th><th>도안 연결</th><th>기존 CCTV</th><th>추가 후보</th><th>가로등</th><th>보안등</th></tr></thead><tbody id="body"></tbody></table></div>
+<h2>검수 기록</h2>
+<div class="pills"><a href="ledger.html">표지 판정 대장</a><a href="checks.json">전수 검사</a><a href="guide-check.json">안내표지 판정</a><a href="inventory.json">시설물 목록</a><a href="proof.json">형상과 신호 주기</a><a href="dist/verification.json">배포본 시점</a><a href="assets.json">빌드 대조</a><a href="../../scripts/seoul/traffic/README.md">재현 절차</a></div>
+<p class="muted">이미지는 프로젝트의 로컬 지도에서 렌더링했습니다. 거리뷰와 설치 사진은 도안이나 텍스처로 사용하지 않았습니다.</p></main>
+<script>
+const data=/*DATA*/,sites=data.sites,$=id=>document.getElementById(id),fmt=v=>v.toLocaleString('ko-KR');
+function el(name,base,t){const e=document.createElement(name);if(t!=null)e.textContent=t;base.append(e);return e}
+const checks=data.checks;
+for(const [n,label]of [[fmt(checks.matched-data.districts['서울 경계 밖'].face)+' / '+fmt(checks.records-data.districts['서울 경계 밖'].B1),'서울 경계 안 안전표지 도안 연결'],[checks.guides+' / '+data.installed,'안내표지 중 판 형식 분류'],[fmt(Object.values(checks.placed).reduce((a,b)=>a+b,0))+'곳','신규 카메라 배치 후보'],[data.summary.dist.overall.n+'시점','개발본과 배포본 대조']]){
+ const a=el('article',$('stats'));el('b',a,n);el('small',a,label)
+}
+const labels={trafficFixed:'고정식 하우징',trafficSection:'구간 장비',trafficDome:'돔 카메라',trafficMobile:'이동식 삼각대',lampHead:'가로등 광학 모듈',head_h4:'4구 차량 신호',head_ped:'보행 신호'};
+for(const row of [...data.models,...data.plates]){
+ const group=row.id?'gs':'ms',f=el('figure',$(group)),a=el('a',f),img=el('img',a);
+ a.href=img.src=row.path;img.alt=row.id||labels[row.key];el('figcaption',f,img.alt);
+}
+for(const [name,v]of Object.entries(data.districts).sort((a,b)=>a[0].localeCompare(b[0],'ko'))){
+ const tr=el('tr',$('body'));
+ for(const value of [name,v.B1,v.face,v.cctv,(v.local||0)+(v.enforce||0)+(v.section||0),v.lamp,v.secLamp])el('td',tr,fmt(value||0));
+}
+let i=0,j=0,mode='compare';
+sites.forEach((s,k)=>{const o=el('option',$('where'),(k+1)+'　'+s.label);o.value=k});
+function show(){
+ const s=sites[i];if(!s.core&&mode==='compare')mode='both';
+ $('where').value=i;$('site').textContent=s.label;$('number').textContent=(i+1)+' / '+sites.length;
+ $('compare').hidden=!s.core;$('left').textContent=mode==='compare'?'변경 전':'개발본';$('right').textContent='로컬 배포본';
+ $('current').src=$('full').href='dist/'+s.id+'-'+j+'.png';
+ $('prevImage').src=(mode==='compare'?'baseline':'final')+'/'+s.id+'-'+j+'.png';
+ for(const k of ['prevImage','slide','left','cut'])$(k).hidden=mode==='only';
+ for(const k of ['compare','both','only','eye','close'])$(k).setAttribute('aria-pressed',String(k===mode||k===(j?'eye':'close')));
+ $('hint').textContent=(s.record||s.label)+'　·　'+(j?'눈높이 1.55 m':'부품과 표지면 근접')+'　·　'+(s.core?'변경 전 기록 보존':'추가 검수 지점');
+}
+$('slide').oninput=()=>$('stage').style.setProperty('--x',$('slide').value+'%');
+$('back').onclick=()=>{i=(i+sites.length-1)%sites.length;show()};
+$('next').onclick=()=>{i=(i+1)%sites.length;show()};
+$('where').onchange=()=>{i=+$('where').value;show()};
+for(const k of ['compare','both','only'])$(k).onclick=()=>{mode=k;show()};
+$('close').onclick=()=>{j=0;show()};$('eye').onclick=()=>{j=1;show()};
+function locate(){const index=sites.findIndex(s=>s.id===decodeURIComponent(location.hash.substring(1)));if(index>=0)i=index;show()}
+window.onhashchange=locate;locate();
+</script></html>

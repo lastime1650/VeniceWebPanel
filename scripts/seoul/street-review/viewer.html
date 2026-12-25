@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>서울 거리와 단지 · 3D 대조 기록</title>
+<style>
+:root{color-scheme:dark;--sea:#83e1be;--ink:#eaf0f3;--mut:#a6b3bc;--line:#344049;--ground:#11191f;--card:#19232c}
+*{box-sizing:border-box}body{margin:0;font-family:Pretendard,"Malgun Gothic",sans-serif;background:var(--ground);color:var(--ink);font-size:14px;word-break:keep-all}a{color:var(--sea);text-decoration:none}a:hover{text-decoration:underline}
+button,input,select{font:inherit}button,select{cursor:pointer;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:8px;min-height:38px;padding:8px 13px}button:hover,select:hover{border-color:var(--sea)}button[aria-pressed=true]{background:var(--sea);border-color:var(--sea);color:#0d3026;font-weight:700}button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #f3c264;outline-offset:3px}
+.container{max-width:1500px;margin:auto;padding:22px 32px}header,.flex,.facts,.top,.bar,nav,.modes{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;padding-bottom:18px;margin-bottom:20px;border-bottom:1px solid var(--line)}
+.logo{display:grid;grid-template-columns:40px 1fr;align-items:center;gap:12px}
+.logo svg{background:var(--sea);border-radius:12px;padding:7px}.eyebrow{font-size:11px;font-weight:600;letter-spacing:2px;color:var(--sea)}
+h1,h2,p{margin:0}h1{font-size:20px;letter-spacing:-1px;margin-top:3px}h2{font-size:24px;letter-spacing:-1px}small,.dim{color:var(--mut);font-size:12px}
+.facts{gap:25px;font-size:12px;color:var(--mut)}.facts b{display:block;color:var(--ink);font-size:21px;font-variant-numeric:tabular-nums;line-height:1.4}
+main{display:grid;grid-template-columns:227px minmax(0,1fr);gap:28px;align-items:start}aside{padding:0 0 20px}.caption{margin:16px 4px 10px;color:var(--mut);font-size:12px;letter-spacing:1px}.caption:first-child{margin-top:6px}
+#sites button{display:flex;align-items:center;gap:12px;width:100%;padding:12px;margin:4px 0;text-align:left;background:transparent;border:1px solid transparent}
+#sites button[aria-pressed=true]{background:#1b3834;color:var(--sea);border-color:#41695e}#sites button:hover{border-color:#60737d}
+.n{font:12px monospace;color:var(--mut)}.count{margin-left:auto;opacity:.7;font-size:12px}
+#mobile{display:none}.more{padding:15px 4px;border-top:1px solid var(--line);margin-top:20px;line-height:2.1;font-size:13px}
+article{min-width:0}.top,.bar{justify-content:space-between}.modes{gap:4px}.modes button{min-height:35px;padding:7px 11px;font-size:13px}
+nav{margin:14px 0 12px;gap:5px}nav button{min-width:52px;padding:7px 11px;min-height:34px;font-size:13px}
+#stage{position:relative;aspect-ratio:1400/860;max-height:calc(100vh - 300px);margin:auto;background:#0c1319;overflow:hidden;border-radius:9px;isolation:isolate;--pos:33%}
+#stage img{position:absolute;width:100%;height:100%;inset:0;object-fit:contain}
+#left{clip-path:inset(0 calc(100% - var(--pos)) 0 0)}
+.tag{position:absolute;padding:6px 12px;top:14px;left:14px;border-radius:6px;color:#fff;background:#0d1720dc;font-size:13px;font-weight:bold;pointer-events:none}
+#rt{left:auto;right:14px;color:var(--sea)}#line{position:absolute;top:0;bottom:0;left:var(--pos);width:2px;background:white;box-shadow:0 0 6px #0008;pointer-events:none}
+#line:after{content:'‹   ›';white-space:pre;display:grid;place-items:center;position:absolute;left:1px;top:50%;transform:translate(-50%,-50%);width:42px;height:42px;border-radius:50%;background:white;color:#15252e;font:bold 21px/1 sans-serif;box-shadow:0 2px 8px #0007}
+#scrub{position:absolute;top:0;left:-11px;width:calc(100% + 22px);height:100%;opacity:0;cursor:ew-resize;margin:0;touch-action:pan-y}
+#stage:focus-within{outline:2px solid var(--sea);outline-offset:2px}
+#stage.solo :is(#left,#lt,#scrub,#line),[hidden]{display:none!important}
+#air{display:grid;grid-template-columns:minmax(0,1fr) 186px;gap:18px;align-items:start;background:#0b1317;border-radius:9px;padding:14px}
+canvas{display:block;width:min(100%,72vh);margin:auto}#layers{padding:6px 0}#layers label{display:block;margin:13px 0;font-size:13px}input{accent-color:var(--sea)}#layers small{display:block;line-height:1.8;margin-top:15px}
+.bar{padding:12px 0;color:var(--mut);font-size:13px}.bar .flex{gap:7px}#step{font:12px monospace;letter-spacing:1px}#memo{display:flex;flex-direction:column;gap:7px;border-top:1px solid var(--line);padding:13px 0;line-height:1.65}#sources{display:flex;flex-wrap:wrap;gap:18px;font-size:13px}#note{color:var(--mut);font-size:13px}
+footer{border-top:1px solid var(--line);padding:14px 0 8px;color:var(--mut);font-size:12px;line-height:1.75}
+@media(max-width:1050px){.container{padding:16px}main{grid-template-columns:1fr;gap:8px}aside{padding:0}#sites,.more{display:none}#mobile{display:block;width:100%;margin-bottom:4px}#stage{max-height:none;width:100%}.facts{gap:14px}.facts b{font-size:17px}}
+@media(max-width:680px){.container{padding:12px}h1{font-size:18px}h2{font-size:20px}.facts{width:100%;justify-content:space-between;gap:6px}.facts b{font-size:16px}header{margin-bottom:12px;padding-bottom:12px}.modes button,nav button{font-size:12px;padding:7px 9px;min-width:0}nav{margin:9px 0;gap:4px}#air{grid-template-columns:1fr;padding:7px;gap:4px}#layers label{display:inline-block;margin:4px}#layers small{margin:6px}.tag{top:8px;left:8px;padding:5px 7px;font-size:11px}#rt{right:8px}#line:after{width:28px;height:28px;font-size:15px}.bar{font-size:12px}.bar button{padding:6px 10px}#memo{font-size:13px}}
+</style>
+</head>
+<body>
+<div class="container">
+<header><div class="logo"><svg width="40" height="40" viewBox="0 0 28 28" fill="none" stroke="#15362e" stroke-width="2.1" stroke-linejoin="round"><path d="m2 9 12-6 12 6-12 6zM2 14l12 6 12-6M2 19l12 6 12-6"/></svg><div><div class="eyebrow">SEOUL 3D &nbsp; / &nbsp; 2026.12.13</div><h1>서울 거리와 단지 대조 기록</h1></div></div>
+<div class="facts"><div><b>48</b>고정 시점</div><div><b>25</b>거리뷰 대조</div><div><b>111동</b>신축 반영</div><div><b>201</b>이동 표본</div></div></header>
+<main>
+<aside><div id="sites"></div><select id="mobile" aria-label="검수 지역"></select>
+<div class="more"><a href="candidates.html">신축 후보 42건 대조표 ↗</a><br><a href="review.md">검수 결과와 남은 차이 ↗</a><br><a href="../city-review/index.html">서울 25개 구 1차 점검 ↗</a><br><a href="../../scripts/seoul/street-review/README.md">자료와 재현 절차 ↗</a></div>
+</aside>
+<article>
+<div class="top"><div class="flex"><h2 id="title"></h2><span class="dim" id="district"></span></div>
+<div class="modes" id="modes"><button data-mode="old">전후 비교</button><button data-mode="ref">거리뷰 대조</button><button data-mode="air">항공 대조</button><button data-mode="dev">개발·배포</button><button data-mode="only">결과만</button></div></div>
+<nav id="angles" aria-label="카메라 선택"></nav>
+<div id="stage"><img id="right" alt="재구축 화면"><img id="left" alt="비교 화면"><span class="tag" id="lt">변경 전</span><span class="tag" id="rt">배포본</span><div id="line"></div><input id="scrub" type="range" aria-label="비교 경계 이동" min="0" max="100" value="33"></div>
+<div id="air" hidden><canvas width="768" height="768" aria-label="항공영상 위의 건물 도형"></canvas><div id="layers">
+<b>북쪽 ↑ &nbsp; 폭 384m</b>
+<label><input type="checkbox" id="old"> 기존 외곽선</label>
+<label style="color:#ff9a8e"><input type="checkbox" id="gone" checked> 이번에 숨긴 건물</label>
+<label style="color:#ffe27d"><input type="checkbox" id="added" checked> 새로 반영한 동</label>
+<label style="color:#83e1be"><input type="checkbox" id="trees"> 원본 식생 위치</label>
+<small id="area"></small><small>스마트서울맵 항공영상에는 신축 전 모습이 남아 있습니다. 도형은 촬영 이후의 건축물대장과 수치지도도 반영했습니다.</small></div></div>
+<div class="bar"><div class="flex"><button id="prev" aria-label="이전 시점">←</button><span id="step"></span><button id="next" aria-label="다음 시점">→</button><span id="tip">경계선을 좌우로 드래그</span></div><span id="coords"></span></div>
+<div id="memo"><p id="observation"></p><p id="note"></p><div id="sources"></div></div>
+</article></main>
+<footer>현장 사진은 네이버 거리뷰, 항공영상은 스마트서울맵 자료로 이 PC에서만 대조합니다. 3D 장면은 국토지리정보원·서울시 공공데이터, 건축물대장 및 © OpenStreetMap 기여자 등의 자료를 사용합니다. 전체 출처는 각 장면 하단을 참고하세요. &nbsp; <a href="candidates.html">신축 후보 42건</a> · <a href="review.md">검수 기록</a> · <a href="../city-review/index.html">이전 점검</a></footer></div>
+<script>
+const data=/*PAYLOAD*/;
+const $=k=>document.getElementById(k),{rows,sections,aerial,dist}=data;
+const buttons=(el,key,v)=>el.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset[key]===v));
+let current,mode,token=0;
+function group(id){return sections.find(a=>a[0]===id)}
+function go(key,m=mode){
+ const row=rows.find(r=>r.key===key)||rows.find(r=>r.key===sections[0][3]);
+ if(!['ref','air','old','dev','only'].includes(m)||m==='ref'&&!row.ref||m==='air'&&!aerial[row.id]||m==='dev'&&dist!=='dist')m='old';
+ if(location.hash!=='#'+row.key+'/'+m)history.replaceState(null,'','#'+row.key+'/'+m);
+ current=row;mode=m;
+ const [id,title,gu,,observation,more]=group(row.id);
+ $('title').textContent=title;$('district').textContent=gu;$('observation').textContent=observation;
+ $('mobile').value=id;buttons($('sites'),'id',id);
+ const items=rows.filter(r=>r.id===id);
+ $('angles').replaceChildren();
+ items.forEach(r=>{const b=document.createElement('button');b.textContent=r.name;b.dataset.key=r.key;b.onclick=()=>go(r.key);$('angles').append(b)});
+ buttons($('angles'),'key',row.key);
+ $('step').textContent=(1+items.indexOf(row))+' / '+items.length;
+ for(const b of $('modes').children){
+   const t=b.dataset.mode;
+   b.hidden=(t==='ref'&&!row.ref)||(t==='air'&&!aerial[id])||(t==='dev'&&dist!=='dist');
+ }
+ buttons($('modes'),'mode',m);
+ const air=m==='air',solo=m==='only';
+ ++token;$('stage').hidden=air;$('air').hidden=!air;
+ $('stage').classList.toggle('solo',solo);
+ $('stage').style.aspectRatio=row.ref?'1400 / 860':'1280 / 760';
+ const src=m==='ref'?'../../'+row.ref.file:(m==='dev'?'final':'baseline')+'/'+row.key+'.jpg';
+ const after=dist+'/'+row.key+'.jpg';
+ if(air)draw();
+ else{
+  if(!solo)$('left').src=src;
+  $('right').src=after;
+  $('lt').textContent=m==='ref'?'네이버 거리뷰':m==='dev'?'개발본':'변경 전';
+  $('rt').textContent=dist==='dist'?'배포본':'개발본';
+  slide();
+ }
+ $('tip').textContent=air?'항공사진과 건물 배치':solo?'좌우 키로 시점 이동':'경계선을 좌우로 드래그';
+ const [x,z]=air?aerial[id].center:[row.x,row.z];
+ const lat=(37.5025-z/110574).toFixed(7),lon=(127.115+x/(111320*Math.cos(37.5025*Math.PI/180))).toFixed(7);
+ const link='http://localhost:3847/maplab/?light=replica&photoreal=1&weather=overcast&flare=0&at='+lat+','+lon;
+ $('coords').textContent=lat+'° N  ·  '+lon+'° E';
+ $('note').textContent=air?'표시 구역의 중심은 흰 십자입니다. 도형 수는 화면에 걸친 부분까지 포함합니다.':
+ (row.ref?row.ref.date+' 네이버 거리뷰 기준 · 방위 '+row.ref.pan+'° · 상하 '+row.ref.tilt+'° · 노면 위 '+row.ref.eye+'m 추정 · ':'')+
+ (row.fps?'수직 화각 '+row.fov+'° · '+$('rt').textContent+' '+row.fps+' fps':'경로 시작점에서 '+row.s+'m');
+ $('sources').innerHTML='<a href="'+link+'" target="_blank" rel="noopener">지도에서 위치 열기 ↗</a><a href="'+after+'" target="_blank">결과 원본 ↗</a><a href="'+more+'">근거 자료 ↗</a><a href="#'+row.key+'/'+m+'">시점 링크</a>';
+}
+function slide(){
+ const n=Number($('scrub').value);
+ $('stage').style.setProperty('--pos',n+'%');
+ $('lt').hidden=n<16;$('rt').hidden=n>84;
+}
+async function draw(){
+ const id=++token,p=aerial[current.id],c=document.querySelector('canvas'),g=c.getContext('2d');
+ c.dataset.ready='';$('area').textContent='항공영상 불러오는 중';
+ const tiles=await Promise.all(p.tiles.map(async([k,x,y])=>{
+   const img=new Image();img.src='../satellite/rapid/13/'+k+'.png';await img.decode();return [img,x,y];
+ }));
+ if(id!==token)return;
+ g.fillStyle='#182430';g.fillRect(0,0,768,768);tiles.forEach(t=>g.drawImage(...t));
+ const trace=pts=>{g.moveTo(pts[0],pts[1]);for(let i=2;i<pts.length;i+=2)g.lineTo(pts[i],pts[i+1]);g.closePath()};
+ if($('old').checked){g.lineWidth=1;g.strokeStyle='#f3ffffaa';for(const rings of p.old){g.beginPath();rings.forEach(trace);g.stroke()}}
+ if($('trees').checked){
+   for(const [color,pts] of [['#7ae5b1',p.chm],['#c9f373',p.street]]){
+     g.fillStyle=color;for(const [x,y] of pts){g.beginPath();g.arc(x,y,2.5,0,Math.PI*2);g.fill()}
+   }
+ }
+ for(const [k,v,col] of [['gone',p.removed,'#ff715e'],['added',p.added,'#ffdf68']]){
+  if(!$(k).checked)continue;
+  g.strokeStyle=col;g.fillStyle=col+'42';g.lineWidth=k==='added'?2:1.4;
+  for(const [q] of v){g.beginPath();trace(q);g.stroke();g.fill()}
+ }
+ if($('added').checked){
+   g.textAlign='center';g.font='bold 14px sans-serif';g.lineWidth=4;g.strokeStyle='#101922';g.fillStyle='#fff0ab';
+   for(const [q,label] of p.added){
+    if(!label)continue;let x=0,y=0;
+    for(let i=0;i<q.length;i+=2){x+=q[i]*2/q.length;y+=q[i+1]*2/q.length}
+    if(x>9&&x<759&&y>12&&y<764){g.strokeText(label,x,y);g.fillText(label,x,y)}
+   }
+ }
+ g.beginPath();g.moveTo(372,384);g.lineTo(396,384);g.moveTo(384,372);g.lineTo(384,396);
+ g.lineWidth=4;g.strokeStyle='#000';g.stroke();g.lineWidth=2;g.strokeStyle='#fff';g.stroke();
+ $('area').textContent='화면 내 추가 '+p.added.length+'개 동 · 숨김 '+p.removed.length+'건';
+ c.dataset.ready=current.id;
+}
+sections.forEach(([id,title,,start],i)=>{
+ if([0,4,7].includes(i)){const title=document.createElement('div');title.className='caption';title.textContent=({0:'거리와 기반시설',4:'신축 단지',7:'회귀 검수'})[i];$('sites').append(title)}
+ const el=document.createElement('button');el.dataset.id=id;el.innerHTML='<span class="n">'+String(i+1).padStart(2,'0')+'</span>'+title+'<span class="count">'+rows.filter(r=>r.id===id).length+'</span>';
+ el.onclick=()=>go(start);$('sites').append(el);$('mobile').add(new Option(title,id));
+});
+$('mobile').onchange=e=>go(group(e.target.value)[3]);
+$('modes').onclick=e=>{if(e.target.dataset.mode)go(current.key,e.target.dataset.mode)};
+$('layers').onchange=draw;$('scrub').oninput=slide;
+function step(d){const a=rows.filter(r=>r.id===current.id);go(a[(a.indexOf(current)+a.length+d)%a.length].key)}
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);
+document.onkeydown=e=>{if(/^(INPUT|SELECT)$/.test(e.target.tagName))return;if(e.key==='ArrowLeft')step(-1);if(e.key==='ArrowRight')step(1)};
+function hash(){const k=location.hash.slice(1),p=k.lastIndexOf('/');go(p<0?k:k.slice(0,p),p<0?'old':k.slice(p+1))}
+addEventListener('hashchange',hash);hash();
+</script></body></html>
