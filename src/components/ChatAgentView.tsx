@@ -2083,11 +2083,12 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     let workspaceMutated = false;
 
     // Network chunks can outpace painting. Keep the full text synchronously,
-    // then publish one immutable snapshot per frame. Never delay tool events.
+    // then publish snapshots throttled (~80ms) to cut React/Markdown CPU cost on low-power devices.
+    // Never delay tool events (publishText flushes immediately when invoked directly).
     let textFrame: number | null = null;
     const publishText = () => {
       if (textFrame === null) return;
-      cancelAnimationFrame(textFrame);
+      window.clearTimeout(textFrame);
       textFrame = null;
       const content = latestContent;
       const reasoning = latestReasoning;
@@ -2098,7 +2099,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         : m));
     };
     const scheduleText = () => {
-      if (textFrame === null) textFrame = requestAnimationFrame(publishText);
+      if (textFrame === null) textFrame = window.setTimeout(publishText, 80);
     };
 
     // Save the turn's start right away: if this page dies mid-turn (mobile browser killed in the

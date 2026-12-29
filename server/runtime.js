@@ -25,9 +25,9 @@ const QUEUE_PATH = path.join(DATA_DIR, 'runtime-queue.json');
 export const MAX_ORCHESTRATION_DEPTH = 4;
 const DEFAULT_MAX_CONCURRENT = 4;
 const MAX_AUTO_CONTINUES = 12;
-const SNAPSHOT_THROTTLE_MS = 250;
-const PERSIST_THROTTLE_MS = 2500; // background runs and detached browser turns
-const ATTACHED_PERSIST_MS = 5000; // browser turns whose page is still attached
+const SNAPSHOT_THROTTLE_MS = 500;
+const PERSIST_THROTTLE_MS = 10_000; // background runs and detached browser turns
+const ATTACHED_PERSIST_MS = 15_000; // browser turns whose page is still attached
 const CLIENT_SAVE_GRACE_MS = 4000;
 const REPORT_LIMIT = 12_000; // stored per report
 const EVENT_REPORT_BUDGET = 30_000; // all reports in one automatic parent turn
@@ -1650,7 +1650,7 @@ async function persistExternal(ext, { final = false } = {}) {
     bumpSessionRev(s);
     s.updatedAt = nowIso();
     return { runtimeRev: s.runtimeRev || 0, rev: s.rev };
-  });
+  }, { flush: final });
   ext.persisted = true;
   if (created) appendLedger({ event: 'created', sessionId: ext.sessionId, name: created, parentId: ext.meta?.parentId || null, by: 'user' });
   return r;
@@ -1946,7 +1946,7 @@ async function startRun(sessionId, item) {
       s.plan = st.latestPlan;
       s.updatedAt = nowIso();
       bumpSessionRev(s);
-    }).catch((err) => console.error('[runtime] live turn write failed:', err.message));
+    }, { flush: false }).catch((err) => console.error('[runtime] live turn write failed:', err.message));
   };
   const schedulePersist = () => {
     if (persistTimer) return;

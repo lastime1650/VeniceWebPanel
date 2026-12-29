@@ -122,11 +122,12 @@ async function writeOnce(filePath, text, { flush, backup }) {
 export function writeJsonAtomic(filePath, data, options = {}) {
   const flush = options.flush ?? filePath === SESSIONS_PATH;
   const backup = Boolean(options.backup);
+  const compact = options.compact ?? filePath === SESSIONS_PATH;
   const prev = writeQueues.get(filePath) || Promise.resolve();
   const next = prev
     .catch(() => {})
     .then(async () => {
-      const text = JSON.stringify(data, null, 2);
+      const text = compact ? JSON.stringify(data) : JSON.stringify(data, null, 2);
       for (let attempt = 0; ; attempt++) {
         try {
           return await writeOnce(filePath, text, { flush, backup });
@@ -223,26 +224,43 @@ function normalizeUniquePaths(list) {
   return out;
 }
 
+let settingsCache = null;
+let settingsCacheMtime = -1;
+
+function cloneSettings(s) {
+  return {
+    ...s,
+    workspacePaths: Array.isArray(s.workspacePaths) ? [...s.workspacePaths] : [],
+    recentWorkspaces: Array.isArray(s.recentWorkspaces) ? [...s.recentWorkspaces] : [],
+  };
+}
+
 export function loadSettings() {
   try {
-    if (fs.existsSync(SETTINGS_PATH)) {
-      const parsed = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
-      const merged = { ...DEFAULT_SETTINGS, ...parsed };
-      if (merged.defaultChatModel === 'venice-uncensored') {
-        merged.defaultChatModel = 'venice-uncensored-1-2';
-      }
-      // Exactly one workspace folder: `workspacePaths` is kept only as [workspacePath] for older readers
-      const primary = path.resolve(merged.workspacePath || process.cwd());
-      const formerPaths = normalizeUniquePaths(Array.isArray(parsed.workspacePaths) ? parsed.workspacePaths : []);
-      merged.workspacePath = primary;
-      merged.workspacePaths = [primary];
-      merged.recentWorkspaces = normalizeUniquePaths([primary, ...formerPaths, ...(merged.recentWorkspaces || [])]).slice(0, 15);
-      return merged;
+    const st = fs.statSync(SETTINGS_PATH);
+    if (settingsCache && st.mtimeMs === settingsCacheMtime) {
+      return cloneSettings(settingsCache);
     }
+    const parsed = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
+    const merged = { ...DEFAULT_SETTINGS, ...parsed };
+    if (merged.defaultChatModel === 'venice-uncensored') {
+      merged.defaultChatModel = 'venice-uncensored-1-2';
+    }
+    // Exactly one workspace folder: `workspacePaths` is kept only as [workspacePath] for older readers
+    const primary = path.resolve(merged.workspacePath || process.cwd());
+    const formerPaths = normalizeUniquePaths(Array.isArray(parsed.workspacePaths) ? parsed.workspacePaths : []);
+    merged.workspacePath = primary;
+    merged.workspacePaths = [primary];
+    merged.recentWorkspaces = normalizeUniquePaths([primary, ...formerPaths, ...(merged.recentWorkspaces || [])]).slice(0, 15);
+    settingsCache = merged;
+    settingsCacheMtime = st.mtimeMs;
+    return cloneSettings(merged);
   } catch (err) {
-    console.error('[config] Failed to read settings.json:', err.message);
+    if (err?.code !== 'ENOENT') {
+      console.error('[config] Failed to read settings.json:', err.message);
+    }
   }
-  return { ...DEFAULT_SETTINGS };
+  return cloneSettings(DEFAULT_SETTINGS);
 }
 
 export async function saveSettings(patch) {
@@ -266,6 +284,8 @@ export async function saveSettings(patch) {
   ]).slice(0, 15);
 
   await writeJsonAtomic(SETTINGS_PATH, next);
+  settingsCache = cloneSettings(next);
+  try { settingsCacheMtime = fs.statSync(SETTINGS_PATH).mtimeMs; } catch { settingsCacheMtime = -1; }
   return next;
 }
 
@@ -326,21 +346,30 @@ export function getPublicSettings() {
 }
 
 // ---------- Sessions persistence ----------
+let sessionsCache = null;
+let sessionsCacheMtime = -1;
+
 export function loadSessions() {
   try {
-    if (fs.existsSync(SESSIONS_PATH)) {
-      const data = JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8'));
-      if(!Array.isArray(data))throw Error('Invalid session list');
-      return data;
+    let st;
+    try { st = fs.statSync(SESSIONS_PATH); } catch (e) { if (e?.code === 'ENOENT') return []; throw e; }
+    if (sessionsCache && st.mtimeMs === sessionsCacheMtime) {
+      return structuredClone(sessionsCache);
     }
+    const data = JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8'));
+    if(!Array.isArray(data))throw Error('Invalid session list');
+    sessionsCache = data;
+    sessionsCacheMtime = st.mtimeMs;
+    return structuredClone(data);
   } catch (err) {
     throw Error('대화 저장소를 읽을 수 없습니다. 원본 보호를 위해 쓰기를 중단합니다.',{cause:err});
   }
-  return [];
 }
 
-export async function saveSessions(sessions) {
-  await writeJsonAtomic(SESSIONS_PATH, sessions);
+export async function saveSessions(sessions, options = {}) {
+  await writeJsonAtomic(SESSIONS_PATH, sessions, { compact: true, ...options });
+  sessionsCache = structuredClone(sessions);
+  try { sessionsCacheMtime = fs.statSync(SESSIONS_PATH).mtimeMs; } catch { sessionsCacheMtime = -1; }
 }
 
 // Serialize every read-modify-write of sessions.json. The browser (POST /api/sessions) and the
@@ -351,11 +380,11 @@ export function sessionWritesSettled() {
   return sessionsLock.catch(() => {}).then(() => {});
 }
 
-export function mutateSessions(mutator) {
+export function mutateSessions(mutator, options = {}) {
   const run = sessionsLock.catch(() => {}).then(async () => {
     const list = loadSessions();
     const result = await mutator(list);
-    await saveSessions(list);
+    await saveSessions(list, options);
     return result;
   });
   sessionsLock = run.catch(() => {});

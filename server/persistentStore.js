@@ -110,13 +110,13 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       onStatus?.();
       return items;
     },
-    save() {
+    save(forceFlush = false) {
       if (closed || !sessionId || !data.config) return;
       fs.mkdirSync(folder, { recursive: true });
       const file = filename(sessionId);
       const temp = file + '.' + randomUUID() + '.tmp';
       try {
-        fs.writeFileSync(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600, flush: true });
+        fs.writeFileSync(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600, flush: forceFlush });
         fs.renameSync(temp, file);
       } finally {
         if (fs.existsSync(temp)) fs.unlinkSync(temp);

@@ -10,6 +10,7 @@ import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
 import { useGlassCanvas } from './glass/useGlassCanvas'
 import { focusRing, useSyncedState, type Theme } from './shared'
+import { glassPrefs } from '../../../glass/prefs'
 
 export type SwitchProps = {
   checked?: boolean
@@ -39,7 +40,70 @@ const heights = { sm: 22, md: 28, lg: 36 }
 /** A flick: let go while the knob still moves at least `speed` px per ms (over the last `window` ms), and it goes the way it was flicked. */
 const FLICK = { speed: 0.11, window: 80 }
 
-export function Switch({
+export function Switch(props: SwitchProps) {
+  if (glassPrefs.lite()) return <LiteSwitch {...props} />
+  return <GlassSwitch {...props} />
+}
+
+function LiteSwitch({
+  checked = false,
+  onChange,
+  label = 'Notifications',
+  description,
+  theme,
+  color,
+  size = 'md',
+  labelSide = 'right',
+  disabled = false,
+  name,
+}: SwitchProps) {
+  const id = useId()
+  const [on, setOn] = useSyncedState(checked, onChange)
+  const h = heights[size]
+  const w = Math.round(h * 1.85)
+  const pad = 2
+  const knob = h - pad * 2
+  const shift = w - knob - pad * 2
+  const control = (
+    <SwitchControl
+      id={id}
+      checked={on}
+      onCheckedChange={(next) => setOn(next)}
+      disabled={disabled}
+      name={name}
+      className={`relative inline-flex shrink-0 cursor-pointer items-center rounded-full border border-white/15 transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${focusRing}`}
+      style={{
+        width: w,
+        height: h,
+        backgroundColor: on ? (color || '#3291ff') : 'rgba(255, 255, 255, 0.14)',
+      }}
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none block rounded-full bg-white shadow transition-transform duration-150"
+        style={{
+          width: knob,
+          height: knob,
+          transform: `translateX(${on ? pad + shift : pad}px)`,
+        }}
+      />
+    </SwitchControl>
+  )
+
+  if (!label) return <span data-theme={theme} className="inline-flex">{control}</span>
+
+  return (
+    <div data-theme={theme} className={`inline-flex items-center gap-3 ${labelSide === 'left' ? 'flex-row-reverse' : ''}`}>
+      {control}
+      <label htmlFor={id} className="relative flex cursor-pointer flex-col select-none">
+        <span className="text-[13px] font-medium text-neutral-900 dark:text-white">{label}</span>
+        {description && <span className="text-[12px] text-neutral-500">{description}</span>}
+      </label>
+    </div>
+  )
+}
+
+function GlassSwitch({
   checked = false,
   onChange,
   label = 'Notifications',

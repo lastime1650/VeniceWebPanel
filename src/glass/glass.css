@@ -66,3 +66,25 @@
 .glass-ui ::-webkit-scrollbar-thumb {
   background-color: rgb(255 255 255 / 0.12);
 }
+
+/* 성능 최적화 모드 (저사양 PC·모바일): 중첩 backdrop-filter 및 다중 그라데이션 배경 제거 → GPU/DWM 부하 대폭 감소 */
+.glass-lite .glass-backdrop {
+  background-color: #0a0b0f;
+  background-image: none;
+}
+.glass-lite .glass-backdrop::after {
+  display: none;
+}
+.glass-lite .glass-panel,
+.glass-lite [class*='bg-[#0']:not([data-glass-host], [data-chat-transcript] *),
+.glass-lite [class*='bg-[#1']:not([data-glass-host], [data-chat-transcript] *) {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+.glass-lite .glass-panel {
+  background-color: rgb(13 15 23 / 0.96);
+}
+.glass-lite [class*='backdrop-blur'] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

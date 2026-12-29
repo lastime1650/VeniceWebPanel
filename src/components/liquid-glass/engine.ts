@@ -3549,6 +3549,7 @@ let engine: GlassEngine | null | undefined
 /** The shared engine (created on first use, client only). `null` = no WebGL2: use the CSS look. */
 export function getGlassEngine(): GlassEngine | null {
   if (typeof window === 'undefined') return null
+  try { if (localStorage.getItem('glass.lite') !== '0') return null } catch { return null }
   if (engine === undefined) engine = createEngine()
   return engine
 }

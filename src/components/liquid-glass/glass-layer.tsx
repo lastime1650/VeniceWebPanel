@@ -557,11 +557,12 @@ export function GlassLayer({
   }, [pulse])
 
   useEffect(() => {
+    const engine = disabled ? null : getGlassEngine()
+    if (!engine) return
     const canvas = canvasRef.current
     const host = canvas?.parentElement
     const ctx = canvas?.getContext('2d')
-    const engine = disabled ? null : getGlassEngine()
-    if (!canvas || !host || !ctx || !engine) return
+    if (!canvas || !host || !ctx) return
 
     const clear = material === 'clear'
     let w = 0
@@ -1316,6 +1317,8 @@ export function GlassLayer({
       unlit()
     }
   }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
+
+  if (disabled || !getGlassEngine()) return null
 
   return (
     <>

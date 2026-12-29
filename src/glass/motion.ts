@@ -2,8 +2,11 @@
 //  이 PC 는 Windows '애니메이션 효과'가 꺼져 있어 브라우저가 reduce 를 알림 → Liquid Glass 가 모든 스프링을 멈춤.
 //  엔진 파일(components/liquid-glass)은 고치지 않음 — 그 파일들이 묻는 matchMedia 와 넣는 <style> 의 @media 만 바꿔 줌.
 //  설정 → '움직임: OS 설정 따르기' 를 고르면 (localStorage glass.motion = 'os') 아무것도 하지 않음.
+import { glassPrefs } from './prefs';
+
 const KEY = 'glass.motion';
 export const motionForced = () => {
+  if (glassPrefs.lite()) return false;
   try { return localStorage.getItem(KEY) !== 'os'; } catch { return true; }
 };
 export function setMotionMode(mode: 'force' | 'os') {

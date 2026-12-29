@@ -104,7 +104,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [folderOpen, setFolderOpen] = useState(false);
   // 예산 칸의 글자 그대로 (숫자로 바꿔 되쓰면 '1.' 같은 입력 중 글자가 지워짐) — 값은 dailyBudgetUsd 에 그대로 들어감
   const [budgetText, setBudgetText] = useState(String(settings.dailyBudgetUsd ?? 5));
-  // 글래스 UI: 화면 전환 물결 (이 브라우저의 localStorage)
+  // 글래스 UI: 성능 최적화 모드 / 화면 전환 물결 (이 브라우저의 localStorage)
+  const [liteGlass, setLiteGlass] = useState(() => glassPrefs.lite());
   const [sweepOn, setSweepOn] = useState(() => glassPrefs.sweep());
 
   useEffect(() => {
@@ -750,10 +751,20 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
             <h3 className="text-sm font-semibold text-slate-100">글래스 UI</h3>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <SettingSwitch
+              label="성능 최적화 모드 (저사양 PC·모바일 권장)"
+              description="WebGL Liquid Glass 셰이더와 중첩 블러를 꺼서 CPU·GPU·메모리를 크게 절약합니다 (변경 시 새로고침)"
+              checked={liteGlass}
+              onChange={(on) => {
+                glassPrefs.setLite(on);
+                setLiteGlass(on);
+                location.reload();
+              }}
+            />
             {/* 바꾸면 페이지를 다시 불러옴 (motion.ts) */}
             <SettingSwitch
               label="움직임 효과 항상 켜기"
-              description="Windows 애니메이션 효과가 꺼져 있어도 유리 효과를 움직입니다"
+              description="성능 최적화 모드가 꺼져 있을 때 유리 애니메이션을 항상 켭니다"
               checked={motionForced()}
               onChange={(on) => setMotionMode(on ? 'force' : 'os')}
             />

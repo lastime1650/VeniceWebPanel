@@ -3,14 +3,19 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { MIRROR, setGlassTempo } from './components/liquid-glass/engine';
+import { glassPrefs } from './glass/prefs';
 import './index.css';
 import './glass/glass.css';
 
 document.documentElement.classList.add('glass-ui');
-setGlassTempo('quick');
-// Reflect the current surroundings directly. Cross-fading two rim snapshots
-// reads the canvas back to the CPU on every refresh of every clear button.
-MIRROR.fade = 0;
+if (glassPrefs.lite()) {
+  document.documentElement.classList.add('glass-lite');
+} else {
+  setGlassTempo('quick');
+  // Reflect the current surroundings directly. Cross-fading two rim snapshots
+  // reads the canvas back to the CPU on every refresh of every clear button.
+  MIRROR.fade = 0;
+}
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

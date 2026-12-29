@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import {memoryEngineVersion} from './memoryDecisions.js';
 import {clipStatus,closeClip} from './visualEmbedding.js';
 import {photoIndexJobs} from './photoIndex.js';
@@ -165,6 +166,31 @@ const HOST = process.env.HOST || '0.0.0.0';
 
 const app = express();
 app.use(cors({ origin: true }));
+// Lightweight gzip compression for JSON payloads >= 2 KB (never touches SSE or binary streams)
+app.use((req, res, next) => {
+  if (!/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) return next();
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    let text;
+    try { text = JSON.stringify(body); } catch { return origJson(body); }
+    const buf = Buffer.from(text, 'utf8');
+    if (buf.length < 2048 || res.headersSent) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Length', String(buf.length));
+      return res.end(buf);
+    }
+    zlib.gzip(buf, { level: 4 }, (err, gz) => {
+      if (err || res.headersSent) return origJson(body);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Content-Length', String(gz.length));
+      res.end(gz);
+    });
+    return res;
+  };
+  next();
+});
 app.use(express.json({ limit: '100mb' }));
 app.use(express.urlencoded({ extended: true, limit: '100mb' }));
 
@@ -2336,6 +2362,51 @@ app.delete('/api/gallery/:id', asyncRoute(async (req, res) => {
 // =========================================================================
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
 if (fs.existsSync(DIST_DIR)) {
+  // Gzip-compressed static cache for JS/CSS/HTML/SVG assets in dist/ (cuts ~2.3MB bundle to ~725KB)
+  const gzipAssetCache = new Map();
+  const GZIP_EXTS = new Map([
+    ['.js', 'application/javascript; charset=utf-8'],
+    ['.mjs', 'application/javascript; charset=utf-8'],
+    ['.css', 'text/css; charset=utf-8'],
+    ['.html', 'text/html; charset=utf-8'],
+    ['.svg', 'image/svg+xml'],
+    ['.json', 'application/json; charset=utf-8'],
+  ]);
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || !/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) return next();
+    const rel = req.path === '/' ? '/index.html' : req.path;
+    const ext = path.extname(rel).toLowerCase();
+    const mime = GZIP_EXTS.get(ext);
+    if (!mime) return next();
+    const filePath = path.resolve(DIST_DIR, '.' + rel);
+    if (!filePath.startsWith(DIST_DIR + path.sep)) return next();
+    let st;
+    try { st = fs.statSync(filePath); } catch { return next(); }
+    if (!st.isFile() || st.size < 2048) return next();
+    const cached = gzipAssetCache.get(filePath);
+    if (cached && cached.mtimeMs === st.mtimeMs) {
+      res.setHeader('Content-Type', mime);
+      res.setHeader('Content-Encoding', 'gzip');
+      res.setHeader('Vary', 'Accept-Encoding');
+      res.setHeader('Cache-Control', rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+      res.setHeader('Content-Length', String(cached.gz.length));
+      return res.end(cached.gz);
+    }
+    fs.readFile(filePath, (err, raw) => {
+      if (err) return next();
+      zlib.gzip(raw, { level: 5 }, (zerr, gz) => {
+        if (zerr) return next();
+        if (gzipAssetCache.size > 64) gzipAssetCache.clear();
+        gzipAssetCache.set(filePath, { mtimeMs: st.mtimeMs, gz });
+        res.setHeader('Content-Type', mime);
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.setHeader('Cache-Control', rel.startsWith('/assets/') ? 'public, max-age=31536000, immutable' : 'no-cache');
+        res.setHeader('Content-Length', String(gz.length));
+        res.end(gz);
+      });
+    });
+  });
   app.use(express.static(DIST_DIR));
   app.get('/{*splat}', (req, res, next) => {
     if (req.path.startsWith('/api') || req.path.startsWith('/media')) return next();

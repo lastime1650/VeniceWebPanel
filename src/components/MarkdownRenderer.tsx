@@ -188,9 +188,12 @@ const createMarkdown = (sources?: Citation[], referencesOnly = false) => new Mar
   },
 });
 
-function highlightCode(text: string, lang?: string): { html: string; label: string } {
+function highlightCode(text: string, lang?: string, skipHighlight = false): { html: string; label: string } {
   const cleanLang = (lang || '').trim().toLowerCase().split(/\s+/)[0] || '';
   const validLang = cleanLang && hljs.getLanguage(cleanLang) ? cleanLang : '';
+  if (skipHighlight || (!validLang && text.length > 8000)) {
+    return { html: escapeHtml(text), label: validLang || cleanLang || 'code' };
+  }
   let html = '';
   try {
     html = validLang ? hljs.highlight(text, { language: validLang }).value : hljs.highlightAuto(text).value;
@@ -241,12 +244,13 @@ function guessExtension(lang: string): string {
 const EnhancedCodeBlock: React.FC<{
   code: string;
   lang: string;
+  isStreaming?: boolean;
   onCodeContextMenu?: (e: React.MouseEvent, code: string, lang: string) => void;
   onOpenInCanvas?: (code: string, lang: string) => void;
-}> = ({ code, lang, onCodeContextMenu, onOpenInCanvas }) => {
+}> = React.memo(({ code, lang, isStreaming = false, onCodeContextMenu, onOpenInCanvas }) => {
   const { showToast } = useContextMenu();
   const lines = useMemo(() => code.split(/\r?\n/), [code]);
-  const { html, label } = useMemo(() => highlightCode(code, lang), [code, lang]);
+  const { html, label } = useMemo(() => highlightCode(code, lang, isStreaming), [code, lang, isStreaming]);
 
   const parsedJson = useMemo(() => {
     const l = lang.toLowerCase();
@@ -396,7 +400,7 @@ const EnhancedCodeBlock: React.FC<{
       )}
     </div>
   );
-};
+});
 
 const MathFenceBlock: React.FC<{ tex: string }> = ({ tex }) => {
   const { showToast } = useContextMenu();
@@ -619,7 +623,7 @@ export const MarkdownRenderer: React.FC<{
   isStreaming?: boolean;
   onCodeContextMenu?: (e: React.MouseEvent, code: string, lang: string) => void;
   onOpenInCanvas?: (code: string, lang: string) => void;
-}> = ({ content, citations, referencesOnly, className = '', isStreaming = false, onCodeContextMenu, onOpenInCanvas }) => {
+}> = React.memo(({ content, citations, referencesOnly, className = '', isStreaming = false, onCodeContextMenu, onOpenInCanvas }) => {
   const segments = useMemo(() => {
     if (!content) return [];
     try {
@@ -752,6 +756,7 @@ export const MarkdownRenderer: React.FC<{
             key={`c-${idx}`}
             code={text}
             lang={lang}
+            isStreaming={isStreaming}
             onCodeContextMenu={onCodeContextMenu}
             onOpenInCanvas={onOpenInCanvas}
           />
@@ -759,7 +764,7 @@ export const MarkdownRenderer: React.FC<{
       })}
     </div>
   );
-};
+});
 
 export const DiffBlock: React.FC<{
   diff: string;
