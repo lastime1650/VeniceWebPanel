@@ -549,7 +549,7 @@ export function runPowerShellCommand(command, cwd, { timeoutMs = 90_000, signal,
       const half=Math.floor((max-160)/2);
       return value.slice(0,half)+'\n[TRUNCATED: output exceeds '+max+' characters. Inspect a narrower range or redirect to a tracked log.]\n'+value.slice(-half);
     }
-    function append(out,chunk){return clipOutput(out+chunk,capacity)}
+    function append(out,chunk){return clipOutput(out+String(chunk).replace(/\0/g,''),capacity)}
     let finished = false;
     let timedOut = false;
 

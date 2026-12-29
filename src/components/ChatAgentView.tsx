@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { ConversationMemory } from './ConversationMemory';
 import { PersistentControl, effectivePersistentLimits } from './PersistentControl';
 import { CommandTasksButton } from './CommandTasks';
@@ -665,6 +665,11 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastTimelineId = useRef<string | undefined>(undefined);
   const timelineRef = useRef<HTMLDivElement>(null);
+  const timelineContentRef = useRef<HTMLDivElement>(null);
+  const stickToBottomRef = useRef(true);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollTimerRef = useRef<number | undefined>(undefined);
+  const touchStartYRef = useRef<number | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inspectorRef = useRef<HTMLTextAreaElement>(null);
 
@@ -1143,7 +1148,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       setDraftPersistent(next);
     }
     showToast(next
-      ? `Persistent 켜짐 · 계획을 검증할 때까지 자동으로 이어갑니다. 한도 ${runLimits.minutes?.toLocaleString()}분 · ${runLimits.tokens?.toLocaleString()} 토큰. 추가 호출 비용이 발생할 수 있습니다.`
+      ? 'Persistent 켜짐 · 한도 없이(무제한) 계획을 검증할 때까지 자동으로 이어갑니다. 추가 호출 비용이 발생할 수 있습니다.'
       : 'Persistent 꺼짐 · 일반 에이전트 모드로 돌아갑니다.', 'info');
   };
   const setSessionPlan = (sessionId: string, plan: AgentPlanState | null, persist = false) => {
@@ -1474,16 +1479,104 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     setPaletteIndex(0);
   }, [input, paletteOptions.length]);
 
+  const isNearBottom = useCallback((pane: HTMLDivElement) => {
+    return pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 48;
+  }, []);
+
+  const scrollTimelineToBottom = useCallback((smooth = false) => {
+    const pane = timelineRef.current;
+    if (!pane) return;
+    programmaticScrollRef.current = true;
+    if (smooth && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      pane.scrollTo({ top: pane.scrollHeight, behavior: 'smooth' });
+    } else {
+      pane.scrollTop = pane.scrollHeight;
+    }
+    window.clearTimeout(programmaticScrollTimerRef.current);
+    programmaticScrollTimerRef.current = window.setTimeout(() => {
+      programmaticScrollRef.current = false;
+    }, smooth ? 450 : 60);
+  }, []);
+
+  const handleTimelineScroll = useCallback(() => {
+    const pane = timelineRef.current;
+    if (!pane || programmaticScrollRef.current) return;
+    stickToBottomRef.current = isNearBottom(pane);
+  }, [isNearBottom]);
+
+  const handleTimelineWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) {
+      stickToBottomRef.current = false;
+      programmaticScrollRef.current = false;
+    } else if (e.deltaY > 0 && timelineRef.current && isNearBottom(timelineRef.current)) {
+      stickToBottomRef.current = true;
+    }
+  }, [isNearBottom]);
+
+  const handleTimelineTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+  }, []);
+
+  const handleTimelineTouchMove = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    const prevY = touchStartYRef.current;
+    const curY = e.touches[0]?.clientY;
+    if (prevY == null || curY == null) return;
+    // Finger moving down = scrolling up to read earlier messages
+    if (curY - prevY > 6) {
+      stickToBottomRef.current = false;
+      programmaticScrollRef.current = false;
+    }
+    touchStartYRef.current = curY;
+  }, []);
+
+  const handleTimelineTouchEnd = useCallback(() => {
+    touchStartYRef.current = null;
+    if (timelineRef.current && isNearBottom(timelineRef.current)) {
+      stickToBottomRef.current = true;
+    }
+  }, [isNearBottom]);
+
+  // Real-time auto-follow whenever streamed tokens, tool output, or layout resize grows the timeline
+  useEffect(() => {
+    const pane = timelineRef.current;
+    const content = timelineContentRef.current;
+    if (!pane || !content) return;
+    let rafId = 0;
+    const follow = () => {
+      if (!stickToBottomRef.current) return;
+      if (rafId) cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (stickToBottomRef.current) scrollTimelineToBottom(false);
+      });
+    };
+    const ro = new ResizeObserver(follow);
+    ro.observe(content);
+    ro.observe(pane);
+    return () => {
+      ro.disconnect();
+      if (rafId) cancelAnimationFrame(rafId);
+    };
+  }, [activeSession?.id, scrollTimelineToBottom]);
+
   useEffect(() => {
     const pane = timelineRef.current;
     if (!pane) return;
     // Scroll just the transcript. A new session opens at the latest entry
     // without animating through its history or scrolling the whole shell.
-    const animate = lastTimelineId.current === activeSession?.id &&
-      !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const sessionChanged = lastTimelineId.current !== activeSession?.id;
     lastTimelineId.current = activeSession?.id;
-    pane.scrollTo({ top: pane.scrollHeight, behavior: animate ? 'smooth' : 'instant' });
-  }, [activeSession?.id, activeSession?.messages.length, streaming]);
+    const lastMsg = activeSession?.messages[activeSession.messages.length - 1];
+    if (sessionChanged) {
+      stickToBottomRef.current = true;
+      scrollTimelineToBottom(false);
+    } else if (lastMsg?.role === 'user') {
+      stickToBottomRef.current = true;
+      scrollTimelineToBottom(true);
+    } else if (stickToBottomRef.current) {
+      scrollTimelineToBottom(false);
+    }
+  }, [activeSession?.id, activeSession?.messages.length, streaming, scrollTimelineToBottom]);
 
   const createNewSession = () => {
     const newSession: ChatSession = {
@@ -4126,14 +4219,17 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       {
         label: '맨 위로 스크롤',
         icon: ArrowUp,
-        onSelect: () => timelineRef.current?.scrollTo({ top: 0, behavior: 'smooth' }),
+        onSelect: () => {
+          stickToBottomRef.current = false;
+          timelineRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+        },
       },
       {
         label: '맨 아래로 스크롤',
         icon: ArrowDown,
         onSelect: () => {
-          const pane = timelineRef.current;
-          pane?.scrollTo({ top: pane.scrollHeight, behavior: 'smooth' });
+          stickToBottomRef.current = true;
+          scrollTimelineToBottom(true);
         },
       }
     );
@@ -5409,10 +5505,15 @@ UUID: ${s.id}`}
           ref={timelineRef}
           data-chat-transcript=""
           onContextMenu={handleTimelineContextMenu}
-          className="flex-1 overflow-y-auto overflow-x-hidden px-3 sm:px-4 md:px-8 py-4 sm:py-6"
+          onScroll={handleTimelineScroll}
+          onWheel={handleTimelineWheel}
+          onTouchStart={handleTimelineTouchStart}
+          onTouchMove={handleTimelineTouchMove}
+          onTouchEnd={handleTimelineTouchEnd}
+          className="flex-1 overflow-y-auto overflow-x-hidden overscroll-y-contain px-3 sm:px-4 md:px-8 py-4 sm:py-6"
         >
           {/* History scrolls inside its own pane. Keep it out of toolbar reflections. */}
-          <div data-glass-skip="" className="max-w-4xl mx-auto space-y-5 sm:space-y-6">
+          <div ref={timelineContentRef} data-glass-skip="" className="max-w-4xl mx-auto space-y-5 sm:space-y-6">
             {activeSession?.archive&&<ConversationMemory key={activeSession.id+activeSession.archive.id}
               session={activeSession} disabled={streamingHere||compacting} onRestore={()=>void changeArchive('restore')}/>}
             {!activeSession || activeSession.messages.length === 0 ? (

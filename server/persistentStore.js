@@ -8,9 +8,8 @@ import { DATA_DIR } from './config.js';
 const folder = path.join(DATA_DIR, 'persistent');
 const filename = id => path.join(folder, createHash('sha256').update(id).digest('hex') + '.json');
 
-// Limits a Persistent run gets when none are configured (persistent.js limitsFor / activeLimits).
-// Scheduled and Telegram runs use the same values. Cost stays optional (it needs model prices).
-export const DEFAULT_PERSISTENT_LIMITS = Object.freeze({ minutes: 180, tokens: 4_000_000 });
+// Persistent runs have no time/token/cost limits by default (0 = unlimited).
+export const DEFAULT_PERSISTENT_LIMITS = Object.freeze({ minutes: 0, tokens: 0 });
 
 export function pendingJobs() {
   if (!fs.existsSync(folder)) return [];

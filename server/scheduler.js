@@ -34,7 +34,7 @@ export function headlessRunGuards(limits = DEFAULT_PERSISTENT_LIMITS, outerSigna
     control.abort();
   };
   const timeText = `한도: 실행 시간 한도(${minutes}분)에 도달해 중지했습니다.`;
-  const timer = outerSignal ? null : setTimeout(() => stop(timeText), minutes * 60_000);
+  const timer = !outerSignal && minutes > 0 ? setTimeout(() => stop(timeText), minutes * 60_000) : null;
   timer?.unref?.();
   const onOuter = () => stop(outerSignal?.reason?.message || timeText);
   if (outerSignal?.aborted) onOuter();
@@ -42,10 +42,10 @@ export function headlessRunGuards(limits = DEFAULT_PERSISTENT_LIMITS, outerSigna
   const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
   const account = linkedUsage({
     usage,
-    limited: true,
+    limited: tokens > 0,
     save() {},
     check() {
-      if (usage.total_tokens >= tokens) {
+      if (tokens > 0 && usage.total_tokens >= tokens) {
         reason = `한도: 토큰 한도(${tokens.toLocaleString()})에 도달해 실행을 멈췄습니다.`;
         throw new Error(reason);
       }
@@ -263,8 +263,8 @@ class AutomationScheduler {
     const limits = scheduleLimits(job);
     const control = new AbortController();
     const timeLimit = `한도: 예약 작업 실행 시간 한도(${limits.minutes}분)에 도달해 중지했습니다.`;
-    const timer = setTimeout(() => control.abort(new Error(timeLimit)), limits.minutes * 60_000);
-    timer.unref?.();
+    const timer = limits.minutes > 0 ? setTimeout(() => control.abort(new Error(timeLimit)), limits.minutes * 60_000) : null;
+    timer?.unref?.();
 
     try {
       const res = await this.executor(job, runId, { signal: control.signal, limits });
@@ -278,7 +278,7 @@ class AutomationScheduler {
       outcome = 'failed';
       errorMsg = err?.message || String(err);
     } finally {
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       this.runningJobs.delete(id);
     }
     const status = statusOf(outcome);

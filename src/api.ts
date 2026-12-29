@@ -28,8 +28,8 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-/** Defaults the server applies to Persistent runs without limits (shared contract C6). Used when it does not report them. */
-export const PERSISTENT_DEFAULT_LIMITS: PersistentDefaults = { minutes: 180, tokens: 4_000_000 };
+/** Defaults for Persistent runs: unlimited (0 = no time or token limit). */
+export const PERSISTENT_DEFAULT_LIMITS: PersistentDefaults = { minutes: 0, tokens: 0 };
 
 /** Answer to an approval tap (shared contract C2). Older servers answer `{ ok }` or a bare boolean. */
 export interface ApprovalAnswer {
@@ -46,13 +46,15 @@ export interface SaveSessionAnswer {
 
 function readDefaults(src: any): PersistentDefaults | null {
   if (!src || typeof src !== 'object') return null;
-  const minutes = Number(src.minutes);
-  const tokens = Number(src.tokens);
+  const hasMinutes = src.minutes !== undefined && Number.isFinite(Number(src.minutes));
+  const hasTokens = src.tokens !== undefined && Number.isFinite(Number(src.tokens));
+  if (!hasMinutes && !hasTokens) return null;
+  const minutes = hasMinutes ? Math.max(0, Number(src.minutes)) : PERSISTENT_DEFAULT_LIMITS.minutes;
+  const tokens = hasTokens ? Math.max(0, Number(src.tokens)) : PERSISTENT_DEFAULT_LIMITS.tokens;
   const usd = Number(src.usd);
-  if (!(minutes > 0) && !(tokens > 0)) return null;
   return {
-    minutes: minutes > 0 ? minutes : PERSISTENT_DEFAULT_LIMITS.minutes,
-    tokens: tokens > 0 ? tokens : PERSISTENT_DEFAULT_LIMITS.tokens,
+    minutes,
+    tokens,
     ...(usd > 0 ? { usd } : {}),
   };
 }

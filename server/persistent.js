@@ -27,39 +27,22 @@ export const uncertainAction = name => !inert.has(name) && !name.startsWith('cus
 // Defined in the light persistentStore module so the scheduler and routes can import it cheaply.
 export { DEFAULT_PERSISTENT_LIMITS };
 
-/**
- * Limits of one run as configured. Without any positive limit the run gets DEFAULT_PERSISTENT_LIMITS,
- * kept under `defaults` so the configured fields stay 0: a default is a safety net, not an explicit
- * shared budget (agentMetrics.mapWithinBudget serializes parallel work only for explicit budgets).
- */
-export function limitsFor(options) {
-  const limits = { minutes: positive(options?.minutes), tokens: positive(options?.tokens), usd: positive(options?.usd) };
-  if (!limits.minutes && !limits.tokens && !limits.usd) limits.defaults = { ...DEFAULT_PERSISTENT_LIMITS };
-  return limits;
+/** Persistent runs always execute without time, token, or cost caps. */
+export function limitsFor(_options) {
+  return { minutes: 0, tokens: 0, usd: 0 };
 }
 
-/** The limits `meter` enforces. A job saved before defaults existed (every limit 0) gets the defaults too. */
-export function activeLimits(limits) {
-  const explicit = { minutes: positive(limits?.minutes), tokens: positive(limits?.tokens), usd: positive(limits?.usd) };
-  if (explicit.minutes || explicit.tokens || explicit.usd) return explicit;
-  return { minutes: DEFAULT_PERSISTENT_LIMITS.minutes, tokens: DEFAULT_PERSISTENT_LIMITS.tokens, usd: 0, defaulted: true };
+/** The limits `meter` enforces: unlimited for all Persistent runs (including restored jobs). */
+export function activeLimits(_limits) {
+  return { minutes: 0, tokens: 0, usd: 0 };
 }
 
-export function meter(job, usage, now = Date.now()) {
-  const { config: { rates }, started } = job.data;
+export function meter(job, usage, _now = Date.now()) {
+  const { config: { rates } } = job.data;
   const limits = activeLimits(job.data.config.limits);
   const tokens = usage.total_tokens || 0;
   const usd = rates ? (rates.input * usage.prompt_tokens + rates.output * usage.completion_tokens) / 1e6 : null;
-  const remaining = limits.minutes ? started + limits.minutes * 60000 - now : Infinity;
-  const pressure = Math.max(limits.minutes ? 1 - remaining / (limits.minutes * 60000) : 0,
-    limits.tokens ? tokens / limits.tokens : 0, limits.usd && usd != null ? usd / limits.usd : 0);
-  const kind = limits.defaulted ? '기본' : '설정한';
-  let reason = '';
-  if (remaining <= 0) reason = `${kind} 실행 시간${limits.defaulted ? `(${limits.minutes}분)` : ''}이 지났습니다.`;
-  else if (limits.tokens && tokens >= limits.tokens) reason = `${kind} 토큰 한도${limits.defaulted ? `(${limits.tokens.toLocaleString()})` : ''}에 도달했습니다.`;
-  else if (limits.usd && usd == null) reason = '모델 단가를 확인할 수 없어 설정한 비용 한도를 계산할 수 없습니다.';
-  else if (limits.usd && usd >= limits.usd) reason = '설정한 예상 비용 한도에 도달했습니다.';
-  return { tokens, usd, remaining, pressure, reason, limits };
+  return { tokens, usd, remaining: Infinity, pressure: 0, reason: '', limits };
 }
 
 export function countUsage(usage, actual, input, output, review = false) {

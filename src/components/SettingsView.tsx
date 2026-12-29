@@ -211,6 +211,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
     }
   };
 
+  const handleSaveApiKey = async () => {
+    const trimmed = apiKeyInput.trim();
+    if (!trimmed) return;
+    setSaving(true);
+    setSavedMsg('');
+    try {
+      const updated = await api.saveSettings({ apiKey: trimmed });
+      onSettingsChange(updated);
+      setApiKeyInput('');
+      setSavedMsg('API 키가 로컬 data/settings.json에 저장되었습니다.');
+      onRefreshCatalog();
+    } catch (err: any) {
+      setSavedMsg(`오류: ${err.message}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleClearOverrideKey = async () => {
     const updated = await api.saveSettings({ apiKey: '' });
     onSettingsChange(updated);
@@ -219,7 +237,16 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
 
   const checkRateLimits = async () => {
     setLoadingLimits(true);
+    setSavedMsg('');
     try {
+      const trimmed = apiKeyInput.trim();
+      if (trimmed) {
+        const updated = await api.saveSettings({ apiKey: trimmed });
+        onSettingsChange(updated);
+        setApiKeyInput('');
+        setSavedMsg('API 키를 저장한 뒤 연결을 테스트했습니다.');
+        onRefreshCatalog();
+      }
       const data = await api.getRateLimits();
       setRateLimits(data);
     } catch (err: any) {
@@ -297,10 +324,26 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 inputClassName={INPUT_MONO}
               />
             </div>
+            <GlassButton
+              material="tinted"
+              icon={<Save />}
+              iconPosition="start"
+              onClick={handleSaveApiKey}
+              disabled={saving || !apiKeyInput.trim()}
+              className="bg-indigo-500 text-white shrink-0"
+            >
+              {saving ? '저장 중...' : 'API 키 저장'}
+            </GlassButton>
             {settings.apiKeySource === 'settings.json' && (
               <GlassButton onClick={handleClearOverrideKey}>자동감지로 복귀</GlassButton>
             )}
           </div>
+
+          {savedMsg && (
+            <p className={`text-xs ${savedMsg.startsWith('오류:') ? 'text-rose-300' : 'text-emerald-300'}`}>
+              {savedMsg}
+            </p>
+          )}
 
           <div className="flex items-center flex-wrap gap-2 pt-1">
             <GlassButton
@@ -503,7 +546,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               {([
                 ['에이전트 단계 한도', '한 번 실행에서 모델 요청 횟수. 닿으면 진행 요약 후 일시 중지 · 0~999, 0은 무제한 (기본 512)', agentStepText, setAgentStepText, 999],
-                ['Persistent 단계 한도', 'Persistent 실행의 모델 요청 횟수 · 0~9999, 0은 무제한 (시간·토큰 한도는 그대로)', persistentStepText, setPersistentStepText, 9999],
+                ['Persistent 단계 한도', 'Persistent 실행은 시간·토큰·단계 한도 없이 항상 무제한으로 실행됩니다', persistentStepText, setPersistentStepText, 9999],
                 ['전역 자동 압축 컨텍스트 한도 (K)', '1K = 1,000토큰 · 세션마다 이 값과 고른 모델의 상한 중 작은 값을 써요 (모델을 바꾸면 바로 다시 맞춤) · 비우면 모델 상한, 0은 끄기 · 세션별 값은 채팅창 컨텍스트 창에서', autoCompactText, setAutoCompactText, 10000],
               ] as const).map(([label, hint, text, setText, max]) => (
                 <div key={label} className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-[#1e2029]/45 border border-white/[0.08]">

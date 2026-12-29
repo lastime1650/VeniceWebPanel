@@ -2187,7 +2187,7 @@ export function pastToolResults(tools) {
     let args = '';
     try { args = JSON.stringify(t.args || {}); } catch {}
     if (args.length > 600) args = args.slice(0, 600) + '…';
-    let out = typeof t.output === 'string' ? t.output : '';
+    let out = typeof t.output === 'string' ? t.output.replace(/\0/g, '') : '';
     if (out.length > PAST_TOOL_CHARS) {
       const head = Math.floor(PAST_TOOL_CHARS * 0.7), tail = PAST_TOOL_CHARS - head;
       out = out.slice(0, head) + `\n… [${(out.length - head - tail).toLocaleString()} characters omitted; re-run or re-read for them] …\n` + out.slice(-tail);
@@ -2371,7 +2371,7 @@ async function buildRequestScaffold({
       }
       const results = pastToolResults(m.tools || (m.id && storedTools?.get(m.id)));
       if (results) pastToolTokens += countText(results);
-      if (text || trace || results) apiMessages.push({ role: 'assistant', content: [results, trace, text].filter(Boolean).join('\n\n') });
+      if (text || trace || results) apiMessages.push({ role: 'assistant', content: [results, trace, text].filter(Boolean).join('\n\n').replace(/\0/g, '') });
     }
   }
 
@@ -4080,7 +4080,7 @@ export async function runChatOrAgentStream({
     // (1-999, default 512) for studio agent runs, persistentStepLimit (1-9999) for Persistent runs; 0 = no limit.
     const stepSettings = loadSettings();
     const stepLimit = !useTools ? Infinity
-      : persistent ? stepLimitSetting(stepSettings.persistentStepLimit, 9999, 0)
+      : persistent ? Infinity
       : autoContinue ? stepLimitSetting(stepSettings.agentStepLimit, 999, 512)
       : batchSize;
     let historyEnd = apiMessages.length;
