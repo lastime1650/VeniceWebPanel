@@ -649,6 +649,8 @@ export function GlassLens({ value, orientation, disabled = false }: GlassLensPro
     syncRef.current?.(true)
   }, [value])
 
+  if (disabled || !getGlassEngine()) return <GlassStyles />
+
   return (
     <>
       <GlassStyles />

@@ -536,7 +536,7 @@ function ToastHead({ shown, side, lift, title, less, clear, moved, onLess, onCle
         ))}
       </span>
       {/* The name in the tone of the toasts' glass (the page's own colour before it draws, and without WebGL2). */}
-      <div className={`relative flex h-full items-center gap-2 pr-1.5 pl-4 group-has-[[data-glass-toast][data-glass-tone=dark]]/toaster:text-white group-has-[[data-glass-toast][data-glass-tone=light]]/toaster:text-neutral-900 ${fade}`}>
+      <div className={`relative flex h-full items-center gap-2 pr-1.5 pl-4 dark:text-white group-has-[[data-glass-toast][data-glass-tone=dark]]/toaster:text-white group-has-[[data-glass-toast][data-glass-tone=light]]/toaster:text-neutral-900 ${fade}`}>
         <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">{title}</span>
         <Reaching.Provider value={clearing}>
           {less !== undefined && (

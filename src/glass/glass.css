@@ -88,3 +88,15 @@
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
 }
+.glass-lite [data-glass-popup][data-glass-off],
+.glass-lite [role='dialog'][data-glass-host],
+.glass-lite [role='alertdialog'][data-glass-host],
+.glass-lite [role='menu'][data-glass-host],
+.glass-lite [data-glass-toast][data-glass-host] {
+  background: rgb(20 22 32 / 0.97) !important;
+  border-color: rgb(255 255 255 / 0.16) !important;
+  color: #f1f5f9 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 0.55);
+}

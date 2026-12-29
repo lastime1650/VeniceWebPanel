@@ -1026,11 +1026,21 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
     }
   }
 
-  const setTrigger = (canvas: HTMLCanvasElement | null) => {
-    const el = canvas?.parentElement
-    const ctx = canvas?.getContext('2d')
+  const setTrigger = (canvas: HTMLCanvasElement | null, anchor?: HTMLElement | null) => {
+    const el = canvas?.parentElement ?? anchor?.parentElement
     engine = getGlassEngine()
-    if (!canvas || !el || !ctx || !engine) return () => {}
+    if (!engine) {
+      if (el) {
+        host = el
+        const isDark = document.documentElement.classList.contains('dark') || window.matchMedia('(prefers-color-scheme: dark)').matches
+        el.dataset.glassTone = isDark ? 'dark' : 'light'
+      }
+      return () => {
+        if (host === el) host = null
+      }
+    }
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !el || !ctx) return () => {}
     const e = engine
     host = el
     el.dataset.glassAnchor = ''
@@ -1458,14 +1468,20 @@ function createMorph(matchWidth: boolean, opening: GlassPopupOpening, from: Glas
 
   let panelPage: Page | null = null
   const setPanel = (canvas: HTMLCanvasElement | null, hold: HTMLElement | null, cardShadow: HTMLElement | null) => {
-    const el = canvas?.parentElement
-    const ctx = canvas?.getContext('2d')
-    if (!canvas || !el || !ctx) return () => {}
+    const el = canvas?.parentElement ?? hold?.parentElement
+    if (!el) return () => {}
     const e = getGlassEngine()
     if (!e) {
       el.dataset.glassOff = ''
+      const isDark = document.documentElement.classList.contains('dark') || window.matchMedia('(prefers-color-scheme: dark)').matches
+      el.dataset.glassTone = isDark ? 'dark' : 'light'
+      if (matchWidth && host && host.offsetWidth > 0) {
+        el.style.width = `${host.offsetWidth}px`
+      }
       return () => {}
     }
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) return () => {}
     engine = e
     content = el
     holdEl = hold
@@ -1668,10 +1684,11 @@ export function GlassPopupSurface({ popup: morph }: { popup: GlassPopup }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const holdRef = useRef<HTMLSpanElement>(null)
   const shadowRef = useRef<HTMLSpanElement>(null)
+  const hasEngine = Boolean(getGlassEngine())
   useEffect(() => morph.setPanel(canvasRef.current, holdRef.current, shadowRef.current), [morph])
   return (
     <>
-      <canvas ref={canvasRef} aria-hidden style={canvasStyle} />
+      {hasEngine && <canvas ref={canvasRef} aria-hidden style={canvasStyle} />}
       <span ref={holdRef} aria-hidden data-glass-hold="" />
       <span ref={shadowRef} aria-hidden data-glass-card-shadow="" />
     </>
@@ -1681,14 +1698,16 @@ export function GlassPopupSurface({ popup: morph }: { popup: GlassPopup }) {
 /** The anchor's share of the glass: the first child of the control that opens the popup. */
 export function GlassPopupAnchor({ popup }: { popup: GlassPopup }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  useEffect(() => popup.setTrigger(canvasRef.current), [popup])
+  const anchorRef = useRef<HTMLSpanElement>(null)
+  const hasEngine = Boolean(getGlassEngine())
+  useEffect(() => popup.setTrigger(canvasRef.current, anchorRef.current), [popup])
   return (
     <>
       <GlassStyles />
       <style href="liquid-glass-popup" precedence="default">
         {CSS}
       </style>
-      <canvas ref={canvasRef} aria-hidden style={canvasStyle} />
+      {hasEngine ? <canvas ref={canvasRef} aria-hidden style={canvasStyle} /> : <span ref={anchorRef} aria-hidden hidden />}
     </>
   )
 }

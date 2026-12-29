@@ -556,9 +556,17 @@ export function GlassLayer({
     pulseRef.current?.()
   }, [pulse])
 
+  const markerRef = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     const engine = disabled ? null : getGlassEngine()
-    if (!engine) return
+    if (!engine) {
+      const host = markerRef.current?.parentElement
+      if (host) {
+        const isDark = document.documentElement.classList.contains('dark') || window.matchMedia('(prefers-color-scheme: dark)').matches
+        host.dataset.glassTone = isDark ? 'dark' : 'light'
+      }
+      return
+    }
     const canvas = canvasRef.current
     const host = canvas?.parentElement
     const ctx = canvas?.getContext('2d')
@@ -1318,7 +1326,14 @@ export function GlassLayer({
     }
   }, [material, backdrop, live, roomX, roomY, fixedWidth, except, trigger, disabled, swell, pull])
 
-  if (disabled || !getGlassEngine()) return null
+  if (disabled || !getGlassEngine()) {
+    return (
+      <>
+        <GlassStyles />
+        <span ref={markerRef} aria-hidden hidden />
+      </>
+    )
+  }
 
   return (
     <>

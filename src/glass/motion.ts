@@ -52,30 +52,35 @@ function fixSheets() {
   }
 }
 
-if (motionForced() && typeof window !== 'undefined') {
+if (typeof window !== 'undefined') {
   const real = window.matchMedia.bind(window);
+  const forceMotion = motionForced();
   window.matchMedia = (q: string) => {
-    if (REDUCE.test(q)) return fakeList(q, false);
-    if (NOPREF.test(q)) return fakeList(q, true);
-    // 스튜디오는 늘 어두운 화면: OS 가 밝은 모드여도 어두움으로 답함 (라이브러리의 글자·유리 색이 판과 맞게)
+    // 스튜디오는 늘 어두운 화면: 성능 최적화 모드에서도 OS 가 밝은 모드여도 어두움으로 답함 (라이브러리의 글자·유리 색이 판과 맞게)
     if (/prefers-color-scheme\s*:\s*dark/i.test(q)) return fakeList(q, true);
     if (/prefers-color-scheme\s*:\s*light/i.test(q)) return fakeList(q, false);
+    if (forceMotion) {
+      if (REDUCE.test(q)) return fakeList(q, false);
+      if (NOPREF.test(q)) return fakeList(q, true);
+    }
     return real(q);
   };
-  // 라이브러리가 넣는 <style> (React 19 가 head 로 올림)과 개발 서버의 CSS <style>
-  const mo = new MutationObserver((recs) => {
-    for (const r of recs) {
-      r.addedNodes.forEach((n) => {
-        if (n instanceof HTMLStyleElement) fixStyle(n);
-        else if (n instanceof HTMLLinkElement && n.rel === 'stylesheet') n.addEventListener('load', fixSheets, { once: true });
-      });
-      if (r.type === 'characterData' && r.target.parentNode instanceof HTMLStyleElement) fixStyle(r.target.parentNode);
-    }
-  });
-  mo.observe(document.head, { childList: true, subtree: true, characterData: true });
-  document.querySelectorAll('style').forEach((s) => fixStyle(s));
-  // 빌드된 CSS 파일 (<link>)
-  if (document.readyState === 'complete') fixSheets();
-  else window.addEventListener('load', fixSheets, { once: true });
-  document.documentElement.dataset.glassMotion = 'force';
+  if (forceMotion) {
+    // 라이브러리가 넣는 <style> (React 19 가 head 로 올림)과 개발 서버의 CSS <style>
+    const mo = new MutationObserver((recs) => {
+      for (const r of recs) {
+        r.addedNodes.forEach((n) => {
+          if (n instanceof HTMLStyleElement) fixStyle(n);
+          else if (n instanceof HTMLLinkElement && n.rel === 'stylesheet') n.addEventListener('load', fixSheets, { once: true });
+        });
+        if (r.type === 'characterData' && r.target.parentNode instanceof HTMLStyleElement) fixStyle(r.target.parentNode);
+      }
+    });
+    mo.observe(document.head, { childList: true, subtree: true, characterData: true });
+    document.querySelectorAll('style').forEach((s) => fixStyle(s));
+    // 빌드된 CSS 파일 (<link>)
+    if (document.readyState === 'complete') fixSheets();
+    else window.addEventListener('load', fixSheets, { once: true });
+    document.documentElement.dataset.glassMotion = 'force';
+  }
 }
