@@ -6,6 +6,7 @@ import { MIRROR, setGlassTempo } from './components/liquid-glass/engine';
 import { glassPrefs } from './glass/prefs';
 import './index.css';
 import './glass/glass.css';
+import { watchScreenRoom } from './viewport';
 
 document.documentElement.classList.add('glass-ui');
 if (glassPrefs.lite()) {
@@ -16,6 +17,8 @@ if (glassPrefs.lite()) {
   // reads the canvas back to the CPU on every refresh of every clear button.
   MIRROR.fade = 0;
 }
+
+watchScreenRoom();
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

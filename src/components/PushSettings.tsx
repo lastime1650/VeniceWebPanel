@@ -1,9 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { BellRing, Smartphone } from 'lucide-react';
 import { api } from '../api';
 import type { PushConfig, PushEventKind } from '../types';
 import { GlassButton } from './liquid-glass/glass-button';
-import { Switch } from './liquid-glass/controls/Switch';
+import { APPLIES_NOW, SettingGroup, SettingRow, Toggle } from './settings/parts';
 import {
   PUSH_BLOCK_TEXT,
   deviceLabel,
@@ -18,17 +17,13 @@ import {
 
 const EVENTS: [PushEventKind, string, string][] = [
   ['approval', '도구 승인 요청', '에이전트가 실행 전에 승인을 기다릴 때'],
+  ['question', '에이전트 질문', '작업 방향을 선택할 수 있는 질문이 도착했을 때'],
   ['plan', '계획 승인 요청', '계획을 세우고 승인을 기다릴 때'],
   ['handoff', '브라우저 사람 확인', 'Cloudflare·로그인처럼 직접 해야 할 때'],
   ['done', '작업 완료', '맡긴 작업이 끝났을 때'],
   ['error', '작업 멈춤·오류', '오류나 한도로 작업이 멈췄을 때'],
   ['schedule', '예약 작업', '예약 작업이 끝나거나 실패했을 때'],
 ];
-
-const ROW = 'px-3.5 py-2.5 rounded-xl bg-[#1e2029]/45 border border-white/[0.08]';
-// Same switch-row layout as the other settings (switch on the right edge).
-const SWITCH_ROW =
-  '[&>div]:flex [&>div]:w-full [&>div]:justify-between [&>div]:gap-4 [&_label]:min-w-0 [&_label>span]:!text-[12.5px] [&_label>span]:!text-slate-200 [&_label>span+span]:!text-[11px] [&_label>span+span]:!font-normal [&_label>span+span]:!text-slate-400';
 
 function when(iso: string | null | undefined) {
   if (!iso) return '';
@@ -126,140 +121,119 @@ export const PushSettings: React.FC = () => {
       await reload();
     });
 
+  const cannot = blocked && blocked !== 'denied';
   return (
-    <section aria-labelledby="push-title" className="p-4 sm:p-5 rounded-2xl bg-[#11141e] border border-white/[0.08] space-y-3">
-      <div className="flex items-center gap-2">
-        <BellRing className="w-4 h-4 text-amber-300" aria-hidden />
-        <h3 id="push-title" className="text-sm font-semibold text-slate-100">
-          푸시 알림 (앱을 닫아도)
-        </h3>
-      </div>
-      <p className="text-xs text-slate-400 leading-relaxed">
-        휴대폰이나 PC에서 Venice Studio를 닫아 둬도 승인 요청, 사람 확인, 작업 완료를 바로 알려 줘요. 알림을 누르면 그 대화가
-        열려요. Android·Windows·Mac·Linux의 Chrome, Edge, Firefox, Samsung Internet, Safari와 iPhone·iPad 홈 화면 앱에서 쓸
-        수 있어요. 지금 이 기기에서 화면을 보고 있으면 그 기기에는 보내지 않아요.
-      </p>
-
-      <div className={`${ROW} space-y-2`}>
-        <div className="text-[12.5px] text-slate-200 flex flex-wrap items-center gap-1.5">
-          <Smartphone className="w-3.5 h-3.5 text-slate-400" aria-hidden />
-          이 기기: <b className="font-semibold">{deviceLabel()}</b>
-          <span className={onHere ? 'text-emerald-300' : 'text-slate-400'}>
-            · {onHere ? '알림 받는 중' : blocked && blocked !== 'denied' ? '이 상태로는 받을 수 없음' : '꺼짐'}
-          </span>
-        </div>
-        {blocked && blocked !== 'denied' ? (
-          <p className="text-[12px] text-amber-200 leading-relaxed">{PUSH_BLOCK_TEXT[blocked]}</p>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {!onHere ? (
-              <GlassButton onClick={onEnable} disabled={busy}>
-                이 기기에서 알림 받기
-              </GlassButton>
-            ) : (
-              <>
-                <GlassButton onClick={() => onTest(myId)} disabled={busy}>
-                  시험 알림 보내기
-                </GlassButton>
-                <GlassButton onClick={onDisable} disabled={busy}>
-                  이 기기 끄기
-                </GlassButton>
-              </>
-            )}
-          </div>
-        )}
-        {blocked === 'denied' && <p className="text-[12px] text-amber-200 leading-relaxed">{PUSH_BLOCK_TEXT.denied}</p>}
-        {isIOS() && !isStandalone() && blocked !== 'ios-install' && (
-          <p className="text-[11.5px] text-slate-400">iPhone·iPad에서는 홈 화면 앱으로 열어야 알림이 와요.</p>
-        )}
-        {/Windows/i.test(navigator.userAgent) && (
-          <p className="text-[11.5px] text-slate-500 leading-relaxed">
-            Windows에서는 브라우저가 백그라운드에서 실행 중이어야 받아요. Edge는 기본으로 켜져 있고, Chrome은 설정 → 시스템 →
-            &quot;Chrome을 닫아도 백그라운드 앱 계속 실행&quot;을 켜 두세요. 집중 모드(방해 금지)가 켜져 있으면 알림이 숨겨져요.
-          </p>
-        )}
-        {msg && (
-          <p role="status" className="text-[12px] text-sky-200 leading-relaxed">
-            {msg}
-          </p>
-        )}
-      </div>
+    <>
+      <SettingGroup title="푸시 알림 (앱을 닫아도)">
+        <SettingRow
+          label="이 기기에서 알림 받기"
+          hint={
+            <>
+              <span className="text-slate-300">{deviceLabel()}</span> ·{' '}
+              <span className={onHere ? 'text-emerald-300' : ''}>{onHere ? '받는 중' : cannot ? '이 상태로는 받을 수 없음' : '꺼짐'}</span>
+              <br />
+              Venice Studio를 닫아 둬도 승인 요청, 사람 확인, 작업 완료를 바로 알려 줘요. 알림을 누르면 그 대화가 열려요. 지금 화면을 보고 있는
+              기기에는 보내지 않아요.
+            </>
+          }
+          shape="wide"
+          control={
+            !cannot && (
+              <div className="flex flex-wrap gap-2 @min-[600px]:justify-end">
+                {!onHere ? (
+                  <GlassButton onClick={onEnable} disabled={busy}>
+                    알림 받기
+                  </GlassButton>
+                ) : (
+                  <>
+                    <GlassButton onClick={() => onTest(myId)} disabled={busy}>
+                      시험 알림
+                    </GlassButton>
+                    <GlassButton onClick={onDisable} disabled={busy}>
+                      끄기
+                    </GlassButton>
+                  </>
+                )}
+              </div>
+            )
+          }
+          below={
+            <div className="space-y-2 text-[13px] leading-relaxed text-slate-400">
+              {blocked && <p className="text-amber-200">{PUSH_BLOCK_TEXT[blocked]}</p>}
+              {isIOS() && !isStandalone() && blocked !== 'ios-install' && <p>iPhone·iPad에서는 홈 화면 앱으로 열어야 알림이 와요.</p>}
+              {msg && (
+                <p role="status" className="text-sky-200">
+                  {msg}
+                </p>
+              )}
+              <details>
+                <summary className="cursor-pointer">쓸 수 있는 브라우저와 Windows 설정</summary>
+                <p className="mt-1.5">
+                  Android·Windows·Mac·Linux의 Chrome, Edge, Firefox, Samsung Internet, Safari와 iPhone·iPad 홈 화면 앱에서 쓸 수 있어요.
+                </p>
+                <p className="mt-1.5">
+                  Windows에서는 브라우저가 백그라운드에서 실행 중이어야 받아요. Edge는 기본으로 켜져 있고, Chrome은 설정 → 시스템 → &quot;Chrome을
+                  닫아도 백그라운드 앱 계속 실행&quot;을 켜 두세요. 집중 모드(방해 금지)가 켜져 있으면 알림이 숨겨져요.
+                </p>
+              </details>
+            </div>
+          }
+        />
+      </SettingGroup>
 
       {cfg && (
         <>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-            <div className={`${ROW} ${SWITCH_ROW}`}>
-              <Switch
-                labelSide="left"
-                label="푸시 알림 사용"
-                description="모든 기기에 적용"
-                checked={cfg.enabled}
-                onChange={(v) => void savePref({ pushEnabled: v })}
-              />
-            </div>
-            <div className={`${ROW} ${SWITCH_ROW}`}>
-              <Switch
-                labelSide="left"
-                label="알림에 내용 미리보기"
-                description="끄면 잠금 화면에 '확인해 주세요'만 보여요"
-                checked={cfg.preview}
-                onChange={(v) => void savePref({ pushPreview: v })}
-              />
-            </div>
+          <SettingGroup title="푸시로 알릴 일" note={APPLIES_NOW}>
+            <SettingRow
+              id="push-enabled"
+              label="푸시 알림 사용"
+              hint="끄면 모든 기기에 보내지 않아요."
+              control={<Toggle id="push-enabled" on={cfg.enabled} onChange={(v) => void savePref({ pushEnabled: v })} />}
+            />
+            <SettingRow
+              id="push-preview"
+              label="알림에 내용 미리보기"
+              hint="끄면 잠금 화면에 '확인해 주세요'만 보여요."
+              control={<Toggle id="push-preview" on={cfg.preview} onChange={(v) => void savePref({ pushPreview: v })} />}
+            />
             {EVENTS.map(([key, label, desc]) => (
-              <div key={key} className={`${ROW} ${SWITCH_ROW} ${cfg.enabled ? '' : 'opacity-50'}`}>
-                <Switch
-                  labelSide="left"
+              <div key={key} className={cfg.enabled ? '' : 'opacity-50'}>
+                <SettingRow
+                  id={`push-${key}`}
                   label={label}
-                  description={desc}
-                  checked={cfg.events[key]}
-                  onChange={(v) => void savePref({ pushEvents: { ...cfg.events, [key]: v } })}
+                  hint={desc}
+                  control={<Toggle id={`push-${key}`} on={cfg.events[key]} onChange={(v) => void savePref({ pushEvents: { ...cfg.events, [key]: v } })} />}
                 />
               </div>
             ))}
-          </div>
+          </SettingGroup>
 
-          <div className="space-y-1.5">
-            <div className="text-[12px] text-slate-400">알림 받는 기기 {cfg.devices.length}대</div>
-            {cfg.devices.length === 0 && <div className="text-[12px] text-slate-500">아직 없어요. 휴대폰에서 이 화면을 열고 "이 기기에서 알림 받기"를 누르세요.</div>}
+          <SettingGroup title={`알림 받는 기기 ${cfg.devices.length}대`}>
+            {cfg.devices.length === 0 && <SettingRow label="아직 없어요" hint={'휴대폰에서 이 화면을 열고 "알림 받기"를 누르세요.'} />}
             {cfg.devices.map((d) => (
-              <div key={d.id} className="flex items-center gap-2 px-3 py-2 rounded-lg bg-[#1e2029]/45 border border-white/[0.06] text-[12px]">
-                <div className="min-w-0 flex-1">
-                  <div className="text-slate-200 truncate">
-                    {d.label}
-                    {d.id === myId ? ' (이 기기)' : ''}
+              <SettingRow
+                key={d.id}
+                label={`${d.label}${d.id === myId ? ' (이 기기)' : ''}`}
+                hint={
+                  <span className={d.lastError ? 'text-rose-300' : ''}>
+                    {d.lastError ? `마지막 전송 실패: ${d.lastError}` : d.lastOkAt ? `마지막 전송 ${when(d.lastOkAt)}` : `등록 ${when(d.createdAt)}`}
+                  </span>
+                }
+                control={
+                  <div className="flex gap-2">
+                    <GlassButton size="sm" disabled={busy} onClick={() => onTest(d.id)} aria-label={`${d.label}에 시험 알림 보내기`}>
+                      시험
+                    </GlassButton>
+                    <GlassButton size="sm" disabled={busy} onClick={() => onRemove(d.id)} aria-label={`${d.label} 알림 끄기`}>
+                      삭제
+                    </GlassButton>
                   </div>
-                  <div className={`text-[11px] truncate ${d.lastError ? 'text-rose-300' : 'text-slate-500'}`}>
-                    {d.lastError
-                      ? `마지막 전송 실패: ${d.lastError}`
-                      : d.lastOkAt
-                        ? `마지막 전송 ${when(d.lastOkAt)}`
-                        : `등록 ${when(d.createdAt)}`}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void onTest(d.id)}
-                  className="px-2 py-1 rounded-lg bg-sky-500/20 hover:bg-sky-500/35 text-sky-100 cursor-pointer disabled:opacity-50"
-                  aria-label={`${d.label}에 시험 알림 보내기`}
-                >
-                  시험
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void onRemove(d.id)}
-                  className="px-2 py-1 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-100 cursor-pointer disabled:opacity-50"
-                  aria-label={`${d.label} 알림 끄기`}
-                >
-                  삭제
-                </button>
-              </div>
+                }
+              />
             ))}
-          </div>
+          </SettingGroup>
         </>
       )}
-    </section>
+    </>
   );
 };

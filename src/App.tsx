@@ -40,6 +40,8 @@ import { ImageStudio } from './components/ImageStudio';
 import { VideoStudio } from './components/VideoStudio';
 import { AudioMusicStudio } from './components/AudioMusicStudio';
 import { SettingsView } from './components/SettingsView';
+import { QuestionCenter } from './components/QuestionCenter';
+import { StartScreen, useServerStart } from './components/StartScreen';
 import { refreshPush, startPushPresence } from './push';
 import { scheduleRunView, scheduleToastKind } from './components/scheduleStatus';
 // three.js/VRM은 무거우므로 캐릭터 탭을 처음 열 때만 불러온다
@@ -135,7 +137,7 @@ function VeniceStudioShell() {
     } catch {}
   }, []);
 
-  const loadCatalog = useCallback(async (refresh = false) => {
+  const loadCatalog = useCallback(async (refresh = false): Promise<boolean> => {
     try {
       const [allModels, styles, chars] = await Promise.all([
         api.getModels('all', refresh),
@@ -152,17 +154,43 @@ function VeniceStudioShell() {
       setImageStyles(styles);
       setCharacters(chars);
       if (refresh) showToast('모델 카탈로그를 새로고침했습니다.', 'success');
+      return true;
     } catch (err) {
       console.error('Failed to load Venice catalog:', err);
       if (refresh) showToast('카탈로그 새로고침에 실패했습니다.', 'error');
+      return false;
     }
   }, [showToast]);
 
+  const { start, askNow } = useServerStart((next, waited) => {
+    setSettings(next);
+    if (waited) loadGallery();
+  });
+
+  const firstCatalog = useRef<Promise<boolean> | null>(null);
   useEffect(() => {
-    api.getSettings().then(setSettings).catch(() => {});
-    loadCatalog(false);
+    firstCatalog.current = loadCatalog(false);
     loadGallery();
   }, [loadCatalog, loadGallery]);
+
+  // Without the list of models there is nothing to choose: asked for again until it is there (a server or a
+  // connection that has just started)
+  const online = settings !== null;
+  useEffect(() => {
+    if (!online) return;
+    let over = false;
+    let timer: number | undefined;
+    const waits = [0, 2000, 5000, 15_000, 30_000];
+    const again = async (last: Promise<boolean> | null) => {
+      if ((await last) || over) return;
+      timer = window.setTimeout(() => void again(loadCatalog(false)), waits.shift() ?? 60_000);
+    };
+    void again(firstCatalog.current);
+    return () => {
+      over = true;
+      window.clearTimeout(timer);
+    };
+  }, [online, loadCatalog]);
 
   const sendToChat = useCallback(
     (payload: Omit<ChatIncomingPayload, 'id'>) => {
@@ -379,13 +407,14 @@ function VeniceStudioShell() {
   return (
     <div
       onContextMenu={handleGlobalContextMenu}
-      className="glass-shell flex flex-col md:flex-row h-[100dvh] w-full overflow-hidden text-[#e6e8ef]"
+      className="glass-shell flex flex-col md:flex-row h-[var(--app-h,100dvh)] w-full overflow-hidden text-[#e6e8ef]"
     >
       <div className="glass-backdrop" aria-hidden />
+      <QuestionCenter />
       <ScreenSweep stripRef={sweepRef} />
       {/* 데스크톱 왼쪽 레일: 젖빛 판 + 렌즈가 오가는 세로 탭 */}
       <nav
-        className="glass-panel hidden md:flex w-[118px] shrink-0 m-2 mr-0 rounded-[26px] flex-col items-stretch py-2.5 px-2 gap-2.5 z-30 relative"
+        className="glass-panel hidden md:flex w-[118px] tall:w-[82px] shrink-0 m-2 mr-0 rounded-[26px] flex-col items-stretch py-2.5 px-2 gap-2.5 z-30 relative"
         onContextMenu={(e) => {
           const el = (e.target as HTMLElement).closest('[data-value]') as HTMLElement | null;
           const id = el?.dataset.value as StudioTab | undefined;
@@ -409,15 +438,17 @@ function VeniceStudioShell() {
           onValueChange={(v) => switchTab(v as StudioTab, 'left')}
           options={railOptions}
           highlightClassName="bg-white/90 dark:bg-indigo-500/45"
-          className="w-full flex-1 min-h-0 justify-evenly !rounded-[20px] [&_[role=radio]]:justify-start [&_[role=radio]]:px-2 [&_[role=radio]]:!h-12"
+          className="w-full flex-1 min-h-0 justify-evenly !rounded-[20px] [&_[role=radio]]:px-2 [&_[role=radio]]:!h-12 max-tall:[&_[role=radio]]:justify-start tall:[&_[role=radio]]:flex-col tall:[&_[role=radio]]:!gap-1 tall:[&_[role=radio]]:!px-0 tall:[&_[role=radio]]:!h-14 tall:[&_[role=radio]]:!rounded-2xl tall:[&_[role=radio]>span]:!rounded-2xl tall:[&_[role=radio]]:!text-xs"
         />
         <div className="flex justify-center">
           <div
-            title={settings?.apiKeyConfigured ? `Venice API 연결됨 (${settings.apiKeySource})` : 'Venice API 키 미설정'}
+            title={!settings ? '서버를 기다리는 중' : settings.apiKeyConfigured ? `Venice API 연결됨 (${settings.apiKeySource})` : 'Venice API 키 미설정'}
             className={`w-9 h-9 rounded-2xl flex items-center justify-center border ${
-              settings?.apiKeyConfigured
-                ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
-                : 'bg-rose-500/15 border-rose-400/30 text-rose-300'
+              !settings
+                ? 'bg-white/5 border-white/10 text-slate-500'
+                : settings.apiKeyConfigured
+                  ? 'bg-emerald-500/15 border-emerald-400/30 text-emerald-300'
+                  : 'bg-rose-500/15 border-rose-400/30 text-rose-300'
             }`}
           >
             {settings?.apiKeyConfigured ? <Wifi className="w-4 h-4" /> : <WifiOff className="w-4 h-4" />}
@@ -428,9 +459,7 @@ function VeniceStudioShell() {
       {/* Main Content Surface */}
       <div className="relative z-10 flex-1 min-w-0 min-h-0 h-full overflow-hidden">
         {!settings ? (
-          <div className="h-full w-full flex items-center justify-center text-xs text-slate-400">
-            Venice Studio 초기화 중...
-          </div>
+          <StartScreen start={start} onAskNow={askNow} />
         ) : (
           <>
             <div className={tab === 'chat' || tab === 'agent' ? 'flex h-full w-full min-h-0' : 'hidden'}>
@@ -546,7 +575,7 @@ function VeniceStudioShell() {
       {/* 폰 아래 탭: 가로 StudioTabs (아이콘) — 넘치면 옆으로 밀어서 */}
       <nav
         aria-label="Mobile Navigation"
-        className="glass-panel flex md:hidden shrink-0 z-30 mx-2 mb-2 rounded-[24px] px-1 py-1 pb-safe relative"
+        className="kb-hide glass-panel flex md:hidden shrink-0 z-30 mx-2 mb-2 rounded-[24px] px-1 py-1 pb-safe relative"
       >
         <StudioTabs
           aria-label="스튜디오 화면"

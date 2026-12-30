@@ -1,0 +1,123 @@
+/* The native dialog owns focus. Its viewport follows the keyboard on touch devices. */
+.vq-layer, .vq-pill {
+  color-scheme:dark;
+  color:#f3f5ff;
+  font-family:inherit;font-size:14px;line-height:1.5;
+  letter-spacing:-.012em;
+  -webkit-tap-highlight-color:transparent;
+  --vq-tint:#b9b4ff;
+}
+.vq-layer[open] {
+  position:fixed; inset:0; margin:0; width:100%; height:var(--app-h,100dvh);
+  max-width:none; max-height:none; border:0; background:transparent;
+  display:flex; align-items:center; justify-content:center; overflow:hidden;
+  padding: max(14px,env(safe-area-inset-top)) max(12px,env(safe-area-inset-right))
+    max(14px,env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left));
+}
+.vq-layer::backdrop {background:#04071499;backdrop-filter:blur(6px);animation:vq-fade .18s ease-out both}
+.vq-layer[data-closing=true]::backdrop {animation:vq-fade .19s .34s ease-in reverse both}
+.vq-card {
+  box-sizing:border-box; width:min(100%,528px); min-width:0; max-height:min(100%,820px);
+  position:relative; display:flex; flex-direction:column; overflow:hidden;
+  border:1px solid #b9c5f331; border-radius:24px;
+  background: radial-gradient(90% 170px at 8% 0%,#6d70e822,transparent),#151925;
+  box-shadow:0 32px 100px #05071390,0 4px 18px #0003,inset 0 1px 0 #ffffff0d;
+  animation:vq-in .25s cubic-bezier(.19,.85,.35,1.11) both;
+}
+.vq-layer[data-closing=true] .vq-card {animation:vq-out .19s .34s ease-in both;pointer-events:none}
+.vq-card button,.vq-pill {cursor:pointer;touch-action:manipulation;white-space:nowrap}
+.vq-card button:disabled {cursor:default;opacity:.48}
+.vq-card button,.vq-clock,.vq-symbol,.vq-pill,.vq-kicker {display:inline-flex;align-items:center;justify-content:center;gap:6px}
+.vq-card button {font-size:13px;font-weight:600;transition:background .15s ease,color .15s ease,transform .15s ease}
+.vq-card button:active:not(:disabled) {transform:scale(.96)}
+.vq-card button:focus-visible,.vq-card textarea:focus-visible,.vq-option:has(input:focus-visible),.vq-pill:focus-visible {outline:2px solid #9bafff;outline-offset:2px}
+.vq-top {display:flex;align-items:center;flex:none;gap:11px;padding:16px 18px 16px 22px}
+.vq-symbol {width:38px;height:38px;flex:none;background:#8e91fd22;color:#bbbfff;border-radius:13px;border:1px solid #bcc6ff22}
+.vq-heading {flex:1;min-width:0}
+.vq-heading strong,.vq-heading>span {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.vq-heading strong {font-size:14px;line-height:1.45;font-weight:670}
+.vq-heading>span {font-size:12px;color:#a9b1ca;margin-top:1px}
+.vq-clock {color:#ccceff;font-size:13px;font-weight:620;font-variant-numeric:tabular-nums;white-space:nowrap}
+.vq-clock[data-urgent=true] {color:#ffcd90}
+.vq-fold,.vq-queue {color:#c1c7da;border-radius:10px;min-height:34px;min-width:34px}
+.vq-queue {padding:0 7px;background:#ffffff0b}
+.vq-track {background:#ffffff12;height:3px;flex:none;overflow:hidden}
+.vq-track>div {height:100%;background:linear-gradient(90deg,#849cff,#ae99ff 65%,#83d9ff);transform-origin:left}
+.vq-card:has(.vq-clock[data-urgent=true]) .vq-track>div {background:#ffd199}
+.vq-body {padding:19px 22px 17px;min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scroll-padding-block:12px}
+.vq-page {animation:vq-page .18s ease-out both}
+.vq-kicker {display:flex;justify-content:flex-start;gap:8px;color:#a5afc7;font-size:12px;font-weight:500;line-height:1.4}
+.vq-kicker b {color:var(--vq-tint)}
+.vq-body h2 {font-size:19px;line-height:1.45;letter-spacing:-.035em;font-weight:670;margin:6px 0 16px;outline:none;white-space:pre-line;overflow-wrap:anywhere;word-break:keep-all}
+.vq-choices {display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
+.vq-option {
+  display:flex; align-items:center;gap:11px;min-height:48px;position:relative;padding:12px 14px;
+  border-radius:14px;background:#ffffff05;border:1px solid #c1d4ff22;cursor:pointer;
+  color:#e7ebf7;font-size:14px;line-height:1.55;transition:border-color .15s,background-color .15s;
+}
+.vq-option>input {opacity:0;position:absolute;width:18px;height:18px;inset-inline-start:14px;margin:0}
+.vq-option>svg {color:#9aa7c3;flex:none}
+.vq-option:has(input:checked) {background:#7779fa20;border-color:#9c9aff99}
+.vq-marker {height:17px;width:17px;flex:none;display:grid;place-items:center;border:1.5px solid #758098;border-radius:50%}
+.vq-marker>svg {opacity:0;stroke-width:3}
+.vq-option input[type=checkbox]+.vq-marker {border-radius:5px}
+.vq-option input:checked+.vq-marker {color:#141a32;border-color:#b3acff;background:#b3acff}
+.vq-option input:checked+.vq-marker>svg {opacity:1}
+.vq-text {min-width:0;flex:1;overflow-wrap:anywhere;word-break:keep-all;font-weight:540}
+.vq-text small {display:block;color:#adb6cf;font-weight:400;margin-top:4px;font-size:12.5px}
+.vq-text em {display:inline-block;margin-left:7px;padding:1px 7px;background:#998dff20;border-radius:7px;color:#c5bfff;font-size:11px;font-weight:650;font-style:normal;vertical-align:1px;white-space:nowrap}
+.vq-auto {background:#988cff0c;color:#c9c5ff;border-color:#aaa5ff35}
+.vq-auto>svg {color:var(--vq-tint)}
+.vq-custom textarea {display:block;width:100%;padding:12px;min-height:72px;max-height:22vh;resize:vertical;background:#090e1b99;border:1px solid #929bcc55;margin-top:8px;color:#f0f1ff;font-size:16px;line-height:1.5;border-radius:12px}
+.vq-custom textarea::placeholder {color:#919bb6}
+.vq-foot {flex:none;padding:13px 22px 18px;border-top:1px solid #ffffff10;background:#111521}
+.vq-note {color:#adb6cd;font-size:12px;line-height:1.5;margin-bottom:10px;overflow-wrap:anywhere}
+.vq-note[data-error=true] {color:#ffb3ac}
+.vq-actions {display:flex;gap:7px;align-items:center;min-width:0}
+.vq-actions button {min-height:41px;padding:0 12px;border-radius:12px;color:#d2d8ee;background:#ffffff09;border:1px solid #ffffff13}
+.vq-actions .vq-more {gap:3px}
+.vq-space {flex:1}
+.vq-actions .vq-delegate {background:transparent;border-color:transparent;color:#c4cbe1}
+.vq-actions .vq-submit {background:#b3b1ff;border-color:#ffffff22;color:#181c39;padding:0 16px}
+.vq-sent {position:absolute;inset:0;display:flex;gap:10px;align-items:center;justify-content:center;text-align:center;background:#161a29f5;color:#c3caff;font-size:15px;font-weight:600;animation:vq-fade .12s both}
+.vq-pill {position:fixed;right:max(14px,env(safe-area-inset-right));bottom:max(82px,calc(env(safe-area-inset-bottom) + 72px));z-index:1000;padding:12px 16px;border:1px solid #aaa6ff5e;border-radius:24px;box-shadow:0 8px 32px #05081980;background:#282c45;font-size:14px;gap:9px;animation:vq-in .18s ease-out both}
+@media(hover:hover) {
+  .vq-option:hover {border-color:#abadf980;background:#9996ff13}
+  .vq-card button:hover:not(:disabled) {background-color:#ffffff13}
+  .vq-card .vq-submit:hover:not(:disabled) {background-color:#cbcaff}
+}
+@media(max-width:560px) {
+  .vq-layer[open] {align-items:flex-end;padding-inline:max(8px,env(safe-area-inset-left)) max(8px,env(safe-area-inset-right));padding-bottom:max(8px,env(safe-area-inset-bottom))}
+  .vq-top {padding:12px 10px 12px 15px;gap:8px}
+  .vq-fold {min-height:40px;min-width:36px}
+  .vq-card {border-radius:21px}
+  .vq-body {padding:16px 14px}
+  .vq-body h2 {font-size:18px;margin-bottom:13px}
+  .vq-option {min-height:49px;padding:11px 12px}
+  .vq-foot {padding:11px 14px 14px}
+  .vq-actions {gap:5px}
+  .vq-actions button {padding:0 9px;min-height:44px}
+  .vq-actions .vq-submit {padding-inline:13px}
+}
+@media(max-width:380px) {
+  .vq-actions button,.vq-actions .vq-submit {font-size:12px;padding:0 7px;gap:3px}
+  .vq-submit svg,.vq-queue svg,.vq-symbol {display:none}
+  .vq-actions .vq-delegate {padding:0 3px}
+  .vq-actions {gap:4px;flex-wrap:wrap}
+}
+@media(max-height:520px) {
+  .vq-layer[open]{padding-block:5px}
+  .vq-top {padding-block:5px}
+  .vq-symbol,.vq-heading span {display:none}
+  .vq-foot {padding-block:6px}
+  .vq-note {margin-bottom:5px}
+  .vq-body {padding-block:10px}
+}
+@keyframes vq-fade {from{opacity:0}to{opacity:1}}
+@keyframes vq-in {from{opacity:0;transform:translateY(18px) scale(.985)}to{opacity:1;transform:translateY(0) scale(1)}}
+@keyframes vq-page {from{opacity:.25;transform:translateY(4px)}to{opacity:1;transform:translateY(0)}}
+@keyframes vq-out {to{opacity:0;transform:translateY(12px) scale(.98)}}
+@media(prefers-reduced-motion:reduce) {
+  .vq-layer[open]::backdrop,.vq-card,.vq-layer[data-closing=true] .vq-card,.vq-page,.vq-pill,.vq-sent {animation:none}
+  .vq-card * {transition:none}
+}

@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {answerQuestion, questionSnapshot, subscribeQuestions} from './questions.js';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -86,6 +87,8 @@ import {
   renameSession,
   spawnChildSession,
   stopSession as runtimeStop,
+  cancelMessage,
+  takeBack,
   subscribeRuntimeEvents,
   noticeToLiveTurn,
 } from './runtime.js';
@@ -285,6 +288,8 @@ app.post('/api/settings', asyncRoute(async (req, res) => {
     'browserAdblockAllow',
     'pushEnabled',
     'pushEvents',
+    'askUserEnabled','askUserAuto','askUserSeconds','askUserAdaptive','askUserContinue',
+    'askUserFreeText','askUserRecommend','askUserMultiple','askUserAutonomous','askUserFrequency',
     'pushPreview',
     'pushContact',
     'pushAllowedHosts',
@@ -326,6 +331,12 @@ app.post('/api/settings', asyncRoute(async (req, res) => {
   ];
   for (const key of allowed) {
     if (req.body[key] !== undefined) patch[key] = req.body[key];
+  }
+  for(const [key,value] of Object.entries(patch)){
+    if(!key.startsWith('askUser'))continue;
+    const valid=key==='askUserSeconds' ? Number.isInteger(value)&&value>=5&&value<=3600 :
+      key==='askUserFrequency' ? ['normal','rare','proactive'].includes(value) : typeof value==='boolean';
+    if(!valid)return res.status(400).json({error:'질문 설정을 확인해 주세요. 대기시간은 5~3600초입니다.'});
   }
   if(patch.memoryProfile!==undefined&&patch.memoryProfile!==false&&
     (typeof patch.memoryProfile!=='string'||!patch.memoryProfile.trim()||patch.memoryProfile.length>128))
@@ -641,6 +652,7 @@ app.get('/api/runtime/events', (req, res) => {
     try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch {}
   };
   const unsubs = [];
+  if (extra.includes('questions')) unsubs.push(subscribeQuestions(data=>send('questions',data)));
   if (extra.includes('processes')) unsubs.push(processManager.subscribe((event, data) => send(`proc_${event}`, data)));
   if (extra.includes('schedules')) unsubs.push(automationScheduler.subscribe(send));
   res.on('close', () => { for (const unsub of unsubs) unsub(); });
@@ -648,6 +660,12 @@ app.get('/api/runtime/events', (req, res) => {
 
 app.get('/api/runtime/state', (_req, res) => {
   res.json(getRuntimeState());
+});
+
+app.get('/api/agent/questions', (_req,res)=>res.set('Cache-Control','no-store').json(questionSnapshot()));
+app.post('/api/agent/questions/:id', (req,res)=>{
+  try { res.json(answerQuestion(req.params.id,req.body)); }
+  catch(err){ res.status(err.status||500).json({error:err.status?err.message:'답변을 처리하지 못했습니다.'}); }
 });
 
 // Run a turn of this session in the background (survives closing the browser)
@@ -665,6 +683,15 @@ app.post('/api/runtime/sessions/:id/messages', asyncRoute(async (req, res) => {
     res.json({ ok: true, ...r });
   }catch(error){res.status(409).json({error:error.message})}
 }));
+
+// Take back a message no model request has read yet: its text and files return to the page
+app.delete('/api/runtime/sessions/:id/messages/:messageId', (req, res) => {
+  try {
+    res.json({ ok: true, ...cancelMessage(req.params.id, req.params.messageId) });
+  } catch (err) {
+    res.status(409).json({ error: err.message });
+  }
+});
 
 app.post('/api/runtime/sessions/:id/steer', (req, res) => {
   try {
@@ -986,8 +1013,9 @@ app.post('/api/chat/abort', (req, res) => {
   const turn=httpTurns.get(runId);
   if (turn) {
     if(sessionId && sessionId!==turn.sessionId)return res.status(409).json({error:'실행 대상 세션이 다릅니다.'});
+    const returned=takeBack(turn.sessionId,runId);
     turn.control.abort();
-    return res.json({ok:true,aborted:true});
+    return res.json({ok:true,aborted:true,returned});
   }
   const aborted=abortRun(runId);
   if (!aborted && typeof sessionId==='string' && sessionId.length<=180) {
@@ -1228,7 +1256,7 @@ browserManager.onHandoff = (h) => {
   }).catch(() => {});
 };
 
-const PUSH_EVENT_KEYS = ['approval', 'plan', 'handoff', 'done', 'error', 'schedule'];
+const PUSH_EVENT_KEYS = ['approval', 'question', 'plan', 'handoff', 'done', 'error', 'schedule'];
 function pushConfig() {
   const st = loadSettings();
   const events = {};

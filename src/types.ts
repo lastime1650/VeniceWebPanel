@@ -255,6 +255,23 @@ export type RuntimeStatus =
   | 'paused'
   | 'truncated';
 
+/** A sent message that no model request has read yet */
+export interface WaitingMessage {
+  id: string;
+  /** Start of the text (120 characters) */
+  preview: string;
+  at?: number;
+  /** Number of attached files */
+  files?: number;
+}
+
+/** A waiting message that was cancelled or whose turn was stopped: it goes back to the input box */
+export interface TakenBack {
+  id: string;
+  text: string;
+  attachments: Attachment[];
+}
+
 export interface RuntimeSessionView {
   id: string;
   name: string;
@@ -267,7 +284,7 @@ export interface RuntimeSessionView {
   external?: { detached: boolean; mode?: 'chat' | 'agent' };
   turnInput?: {
     runId: string;
-    pending: {id:string; origin:string; preview:string; at:number; immediate?:boolean}[];
+    pending: (WaitingMessage & { origin: string; immediate?: boolean })[];
   };
   persistent?: {
     id: string;
@@ -280,6 +297,8 @@ export interface RuntimeSessionView {
     condition?: string;
   };
   queue: number;
+  /** The user's messages in that queue (each waits for its own turn) */
+  waiting?: WaitingMessage[];
   /** Set while a runtime run is parked, e.g. 'approval' or 'retry' */
   waitingFor?: string;
   /** Result of the last finished run (shared contract C1) */
@@ -388,6 +407,16 @@ export interface PublicSettings {
   autoCompactTokens?: number | null;
   /** Model requests per agent run before it pauses: 1-999, 0 = no limit (default 512) */
   agentStepLimit?: number;
+  askUserEnabled?: boolean;
+  askUserAuto?: boolean;
+  askUserSeconds?: number;
+  askUserAdaptive?: boolean;
+  askUserContinue?: boolean;
+  askUserFreeText?: boolean;
+  askUserRecommend?: boolean;
+  askUserMultiple?: boolean;
+  askUserAutonomous?: boolean;
+  askUserFrequency?: 'normal' | 'rare' | 'proactive';
   /** Model requests per Persistent run: 1-9999, 0 = no limit (default 0) */
   persistentStepLimit?: number;
   /** After a turn, show a faded next-message suggestion in the composer (default true) */
@@ -457,7 +486,17 @@ export interface BrowserActionLog {
   y: number;
 }
 
-export type PushEventKind = 'approval' | 'plan' | 'handoff' | 'done' | 'error' | 'schedule';
+export type PushEventKind = 'approval' | 'question' | 'plan' | 'handoff' | 'done' | 'error' | 'schedule';
+export interface QuestionForm {
+  id: string; sessionId: string; sessionName: string; created: number; deadline: number | null;
+  freeText: boolean; showRecommendation: boolean; background: boolean;
+  questions: { question: string; options: string[]; recommendedOption: number; recommendationReason: string; allowMultiple: boolean }[];
+}
+export interface QuestionSnapshot {
+  epoch: string; seq: number; now: number; questions: QuestionForm[];
+  closed?: { id: string; source: string };
+}
+export interface QuestionAnswer { auto?: boolean; indices?: number[]; text?: string }
 
 export interface PushDevice {
   id: string;

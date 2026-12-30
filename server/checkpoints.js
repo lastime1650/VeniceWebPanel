@@ -155,6 +155,7 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
       }
       // The change is already made: a failed note must not look like a failed edit
       if(captured.size)await journal().catch(e=>console.error('[checkpoints] could not note a change:',e.message));
+      return captured.get(key)?.afterHash;
     },
     async finalize(){
       if(!captured.size)return null;

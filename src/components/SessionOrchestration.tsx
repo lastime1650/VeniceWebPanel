@@ -519,6 +519,8 @@ export const RuntimeComposerBanner: React.FC<{ view: RuntimeSessionView; onStop:
       <span className="truncate">
         {view.status !== 'running'
           ? '백그라운드 대기열에 있음'
+          : view.waitingFor === 'question'
+          ? '질문에 대한 답변을 기다리고 있어요'
           : view.waitingFor === 'approval'
           ? '사용자 확인 대기 · 위의 승인 카드에서 승인하거나 거부하세요'
           : view.external

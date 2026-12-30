@@ -339,6 +339,7 @@ export async function writeWorkspaceFile(workspaceRoot, targetPath, content, app
   return {
     path: preview.relative,
     fullPath: preview.resolved,
+    beforeHash: preview.beforeHash,
     expectedHash: sha256(content),
     created: !preview.existed,
     bytes: Buffer.byteLength(content, 'utf8'),
@@ -391,6 +392,7 @@ export async function editWorkspaceFile(workspaceRoot, targetPath, oldText, newT
   return {
     path: preview.relative,
     fullPath: preview.resolved,
+    beforeHash: preview.beforeHash,
     expectedHash: sha256(preview.finalContent),
     replacements: preview.replacements,
     diff: preview.diff,

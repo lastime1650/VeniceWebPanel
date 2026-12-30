@@ -5,12 +5,13 @@ import {relationNote} from './memoryRelations.js';
 import {summarizeRun,SESSION_MODEL} from './compactBrief.js';
 import {rememberTurn,recallTurn,asGroup,collapseTurns,wrapTurnContext,steadyArchive} from './turnWire.js';
 import {fitHistory,digestMessages,countText,archiveMessage,deliveredSources,partialDecisions,historySource,liveInput,foldLiveInputs,inputBudget,searchTopic,messageCost} from './conversationContext.js';
-import {verifyWork} from './agentWorkRecord.js';
+import {missingTestRecord, recordWork, verifyFileGoals, verifyVersions, verifyWork} from './agentWorkRecord.js';
+import {askUserTool,createQuestionFlow,questionInstructions} from './questions.js';
 import {projectTools,inspectProject,testSelection,runTests} from './projectTools.js';
 import {batchTool, applyBatch, previewBatch} from './agentEdits.js';
 import {withWorkspaceWrite,fileKey,checkReadVersion,observedVersion} from './workspaceWrites.js';
 import {validateArgs, coerceArgs, parseToolArguments, resultFailed, outputPages, outputTool, trackChecks, editRequest, explicitFileGoals,
-  actionRequest, completionClaim, createToolTextFilter, extractToolCalls} from './agentResults.js';
+  actionRequest, bareEditRequest, protectedFilePaths, requiresTestRun, completionClaim, createToolTextFilter, extractToolCalls} from './agentResults.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import fsp from 'node:fs/promises';
@@ -218,6 +219,7 @@ const earlierMessageTool = { type: 'function', function: {
 } };
 
 export const AGENT_TOOLS = [
+  askUserTool,
   ...evidenceTools,
   outputTool,
   earlierMessageTool,
@@ -1489,21 +1491,26 @@ const ORCHESTRATION_INTENT_RE = /(session_\w+|run_subagent|run_in_background|자
 // Tools that only observe. Any other successful call (edits, commands, browser or
 // desktop actions, session messages, MCP calls, ...) counts as changing state.
 const OBSERVING_TOOLS = new Set([
+  'ask_user',
   ...READONLY_SUBAGENT_TOOLS, 'update_plan', 'tool_search', 'read_output', 'browser_screenshot', 'desktop_screenshot', 'mobile_screen', 'mobile_camera',
   'wait_for_condition', 'session_status', 'session_read', 'session_wait', 'run_tests', 'read_earlier_message', 'tool_registry', 'tool_inspect',
   'tool_evaluate', 'tool_test', 'deep_research', 'browser_tabs', 'browser_wait', 'bg_list', 'bg_logs',
 ]);
+function selectionFailure(name,error) {
+  return name==='run_tests' && error.code==='INVALID_TEST_SELECTION'
+    ? {invalidTestSelection:true,noEvidence:true} : undefined;
+}
 function changedState(t) {
   return t.status === 'done' && !resultFailed(t.meta) && !t.meta?.noEvidence &&
-    (Boolean(t.meta?.fileChanged) || !OBSERVING_TOOLS.has(t.name));
+    (t.meta?.fileVerified ? t.meta.fileChanged : !OBSERVING_TOOLS.has(t.name) || t.meta?.fileChanged);
 }
 function changedFilesOf(events) {
   const files = new Set();
   for (const t of events) {
-    if (t.status !== 'done' || !(t.meta?.fileChanged || ['write_file', 'edit_file', 'delete_file', 'apply_edits'].includes(t.name))) continue;
+    if (t.status !== 'done' || !t.meta?.fileChanged) continue;
     const m = t.meta || {}, a = t.args || {};
-    for (const f of [m.path, a.path, ...(Array.isArray(m.files) ? m.files.map(x => x?.path || x) : []),
-      ...(Array.isArray(a.edits) ? a.edits.map(e => e?.path) : []), ...(m.trackedChanges || []).map(x => x?.path)]) {
+    for (const f of [m.path, a.path, ...(Array.isArray(m.files) ? m.files.filter(x=>x?.changed!==false).map(x => x?.path || x) : []),
+      ...(m.trackedChanges || []).map(x => x?.path)]) {
       if (typeof f === 'string' && f) files.add(f.replaceAll('\\', '/'));
     }
   }
@@ -1816,7 +1823,7 @@ function buildCarriedPlanText(currentPlan) {
     renderPlanForModel(currentPlan),
     '- For questions about this work, leave the plan intact. Resume execution only when the user requests it.',
     '- If the user\'s new message continues or adjusts this work, keep using this plan: `advance` it or resend the corrected whole list.',
-    '- If the new message is an unrelated topic, call `update_plan` with `clear: true` first (and start a new plan only if the new task needs one).',
+    '- Leave this checklist unchanged for standalone questions and read-only lookups, including unrelated ones. Clear or replace it only when the user switches tasks or asks to discard it.',
     '- Steps marked [!] were cancelled because the user pressed stop. Resume them only if the user asks you to continue; then resend the whole list with the resumed step `in_progress`.',
   ].join('\n');
 }
@@ -1898,7 +1905,7 @@ async function buildAgentSystemPromptParts(
     if (!compact && has('project_inspect')) staticLines.push('For large JS/TS work, inspect references and transitive dependencies across the workspace with project_inspect. For multiple TS projects use diagnostics with configs. Use roots to focus on application folders and their local imports. Include all relevant importer and test folders. Check architecture for import cycles and enforce only project-defined boundary rules. If results are partial, inspect unresolved or excluded paths before claiming full coverage.');
     if (!compact && has('apply_edits', 'run_tests')) staticLines.push('Use apply_edits for coordinated changes. Re-read after a conflict. Run related tests with run_tests (node, or locally installed jest or vitest) and the project-specific checks. Verify the integrated result across affected projects. Keep earlier steps and unresolved failures in view when resuming.');
     staticLines.push('Put independent look-ups (reading files, searching, web pages, memory) in one response: they run at the same time. Calls that change something run one after another in the order given.');
-    staticLines.push('Verify tool results. Long outputs show head and tail. Use read_output for missing ranges. Shell effects outside tracked paths are not automatically reversible.');
+    staticLines.push('Verify each requested file after its last edit. For shell edits declare track_paths. Rerun affected checks after changing a checked file. Long outputs show head and tail. Use read_output for missing ranges. Shell effects outside tracked paths are not automatically reversible.');
     staticLines.push(
       'Workspace & Persistent Memory Protocol:',
       '- Default workspace instruction file is **`AGENTS.md`** (also respects `CLAUDE.md`, `SKILLS.md`, and modular `skills/*/SKILL.md`).',
@@ -2225,7 +2232,7 @@ export function longInputExcerpt(text,number){
 }
 
 async function buildRequestScaffold({
-  mode, sessionId, maxTokens, model,
+  mode, sessionId, maxTokens, model, headless=false,
   messages,
   systemPrompt,
   primaryWorkspace,
@@ -2266,6 +2273,9 @@ async function buildRequestScaffold({
   if (agent && !isSubagent) allowedTools = filterOrchestrationTools(allowedTools, orchestration);
   if (planMode || isSubagent || toolProfile === 'readonly') allowedTools = allowedTools.map(restrictedTool);
   if (persistent && agent && !planMode && !isSubagent && toolProfile!=='readonly') allowedTools.push(waitTool);
+  allowedTools=allowedTools.filter(t=>t.function.name!=='ask_user');
+  const interactive=agent && !headless && !isSubagent && settings.askUserEnabled!==false && AGENT_TOOLS.includes(askUserTool);
+  if(interactive)allowedTools.push(askUserTool);
   const useTools = agent && allowedTools.length > 0;
   // Models without native function calling get the same tools through a text protocol.
   const textProtocol = useTools && modelCapabilities.supportsFunctionCalling === false;
@@ -2276,6 +2286,7 @@ async function buildRequestScaffold({
   const adaptive = useTools && loading === 'adaptive';
   const catalog = createCatalog(allowedTools,{adaptive,text:latestUserText,prior:previousTools});
   const toolText = [];
+  if(interactive)toolText.push(questionInstructions(settings));
   if (useTools && !planMode && !isSubagent && toolProfile!=='readonly') {
     const entries = customSchemas(primaryWorkspace);
     catalog.syncCustom(entries);
@@ -2695,6 +2706,16 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
   };
   const cpRecorder = runtimeCtx.checkpointRecorder || null;
   const seenVersion = (file) => runtimeCtx.observedFiles?.get(fileKey(file));
+  // Downloads, instruction files and workspace skills bypass write_file. Use
+  // the same post-write digest for their checkpoint and final verification.
+  const recordPublishedFile = async (workspace, file) => {
+    const {resolved,relative} = scopedPath(workspace,file);
+    const sha256 = cpRecorder ? await cpRecorder.captureAfterMutation(resolved)
+      : (await mutationManifest(workspace,resolved)).entries[0].hash;
+    const fileVerified = typeof sha256==='string' && sha256!=='directory';
+    if(fileVerified)runtimeCtx.observedFiles?.set(fileKey(resolved),sha256);
+    return {path:relative,workspace,fileChanged:true,fileVerified,sha256};
+  };
 
   if (toolName.startsWith('custom_')) return invokeCustom(primaryWs, toolName, args, signal, runtimeCtx);
 
@@ -2849,9 +2870,9 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       }
       if (!checked.fileVerified) hookText += '\nFile contents could not be verified after writing. Re-read and check for concurrent edits or formatting before taking further action.';
       return {
-        output: `${res.created ? 'Created' : 'Updated'} [${path.basename(workspaceRoot)}] ${res.path} (${res.bytes} bytes).${hookText}`,
+        output: `${res.created ? 'Created' : checked.sha256===res.beforeHash ? 'Unchanged' : 'Updated'} [${path.basename(workspaceRoot)}] ${res.path} (${res.bytes} bytes).${hookText}`,
         diff: res.diff,
-        meta: { path: res.path, workspace: workspaceRoot, fileChanged: true, hooksPassed: hookRun?.passed, ...checked },
+        meta: { path: res.path, workspace: workspaceRoot, beforeHash: res.beforeHash, fileChanged: checked.sha256!==res.beforeHash, hooksPassed: hookRun?.passed, ...checked },
       };
     }
     case 'edit_file': {
@@ -2887,9 +2908,9 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       }
       if (!checked.fileVerified) hookText += '\nFile contents could not be verified after editing. Re-read and check for concurrent edits or formatting before taking further action.';
       return {
-        output: `Edited [${path.basename(workspaceRoot)}] ${res.path} (${res.replacements} replacement(s)).${hookText}`,
+        output: `${checked.sha256===res.beforeHash ? 'Unchanged' : 'Edited'} [${path.basename(workspaceRoot)}] ${res.path} (${res.replacements} replacement(s)).${hookText}`,
         diff: res.diff,
-        meta: { path: res.path, workspace: workspaceRoot, fileChanged: true, hooksPassed: hookRun?.passed, ...checked },
+        meta: { path: res.path, workspace: workspaceRoot, beforeHash: res.beforeHash, fileChanged: checked.sha256!==res.beforeHash, hooksPassed: hookRun?.passed, ...checked },
       };
     }
     case 'delete_file': {
@@ -2906,7 +2927,7 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       await cpRecorder?.captureAfterMutation(safe.resolved,null);
       return {
         output: `Deleted [${path.basename(workspaceRoot)}] ${res.path}.`,
-        meta: { path: res.path, workspace: workspaceRoot, fileChanged: true },
+        meta: { path: res.path, workspace: workspaceRoot, beforeHash: manifest.entries[0]?.hash, fileChanged: true },
       };
     }
     case 'list_directory':
@@ -2943,7 +2964,7 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
         runtimeCtx.observedFiles?.set(fileKey(file),after);
         if(after!==hash){
           fileChanged=true;
-          if(after!=='directory')trackedChanges.push({path:path.relative(workspaceRoot,file).replaceAll('\\','/'),sha256:after});
+          if(after!=='directory')trackedChanges.push({path:path.relative(workspaceRoot,file).replaceAll('\\','/'),beforeHash:hash,sha256:after});
         }
       }}
       const parts = [`[CWD: ${workspaceRoot}] Exit code: ${res.exitCode}${res.timedOut ? ' (TIMED OUT)' : ''}`];
@@ -3312,10 +3333,10 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
           await cpRecorder.captureBeforeMutation(target.workspaceRoot, safe.relative, safe.resolved, 'browser_download_copy');
         }
         const copied = await browserManager.copyDownloadedFileTo(item.filename, safe.resolved);
-        await cpRecorder?.captureAfterMutation(safe.resolved);
+        const meta = await recordPublishedFile(target.workspaceRoot,safe.resolved);
         return {
           output: `Copied downloaded file "${item.filename}" (${copied.bytes} bytes) into [${path.basename(target.workspaceRoot)}] ${safe.relative} (${safe.resolved}).`,
-          meta: { path: safe.relative, workspace: target.workspaceRoot, fileChanged: true },
+          meta,
         };
       }
       throw new Error(`Unknown browser_downloads action: ${act}`);
@@ -3486,10 +3507,10 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
         await cpRecorder.captureBeforeMutation(workspaceRoot, fname, fp, 'init_agents_md');
       }
       const res = await writeWorkspaceInstructionDoc(workspaceRoot, fname, args.content, true);
-      await cpRecorder?.captureAfterMutation(res.fullPath);
+      const meta = await recordPublishedFile(workspaceRoot,res.fullPath);
       return {
         output: `Saved workspace instruction file [${path.basename(workspaceRoot)}] ${res.filename} (${res.bytes} bytes at ${res.fullPath}).`,
-        meta: { path: res.filename, workspace: workspaceRoot, fileChanged: true, memoryChanged: true },
+        meta: { ...meta, memoryChanged: true },
       };
     }
     case 'skill_save': {
@@ -3506,10 +3527,10 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
           await cpRecorder?.captureBeforeMutation(ws,safe.relative,safe.resolved,toolName);
         } : undefined,
       });
-      if(ws)await cpRecorder?.captureAfterMutation(res.fullPath);
+      const meta = ws ? await recordPublishedFile(ws,res.fullPath) : {fileChanged:false};
       return {
         output: `Saved reusable skill "${res.name}" (${res.scope}) at ${res.fullPath} (${res.bytes} bytes).`,
-        meta: { fileChanged: Boolean(ws), memoryChanged: true },
+        meta: { ...meta, memoryChanged: true },
       };
     }
     case 'skill_read': {
@@ -4048,7 +4069,9 @@ export async function runChatOrAgentStream({
   if (state) state.metrics = metrics;
   if (resumed) metrics.resumed++;
   if (inbox) signal.addEventListener('abort', () => inbox.close(), { once: true });
-  const resumeRequested = /재개|계속해|계속\s*진행|이어서\s*(?:진행|작업)|^계속[.!\s]*$|\b(?:resume|continue|proceed)\b/i.test(latestUserText);
+  const approvesPlan = carriedPlan && /계획(?:을|대로)?\s*(?:승인(?:합니다|할게|해)|실행해|진행해)|\b(?:approve|execute|follow)\s+(?:the\s+)?plan\b/i.test(latestUserText);
+  const resumeRequested = approvesPlan || isDirectResume(latestUserText) ||
+    /(?:재개|계속|이어서)\s*(?:(?:진행|작업)(?:을)?\s*)?(?:해(?:줘|주|요|라|[.!]|$)|하세요|하자|부탁)|(?:^|\b(?:please|can you|could you)\s+)(?:resume|continue|proceed)\b/i.test(latestUserText.trim());
   // Preserve the initial task when a new turn just says "continue".
   const earlier = (messages||[]).slice(0,-1).filter(m=>m.role==='user'&&typeof m.content==='string'&&(!m.origin||m.origin==='user'));
   const substantive = earlier.filter(m=>m.content.trim()&&!isDirectResume(m.content.trim()));
@@ -4056,16 +4079,30 @@ export async function runChatOrAgentStream({
   // Without a carried plan, a continue/계속 message still carries the earlier
   // requirements into the review goal (latest last, bounded).
   const priorRequirements = carriedPlan?.goal || substantive.slice(-3).map(m=>m.content.trim()).join('\n\n');
-  const reviewGoal=state?.goal || ((carriedPlan && (resumeRequested || carriedPlan.goal) && priorGoal)
+  const reviewGoal=state?.goal || ((carriedPlan && resumeRequested && priorGoal)
     ? priorGoal.slice(0,8500)+'\n[Current user instruction]\n'+latestUserText.slice(-3300)
     : !carriedPlan && resumeRequested && priorRequirements
       ? priorRequirements.slice(-8500)+'\n[Current user instruction]\n'+latestUserText.slice(-3300) : latestUserText);
   if(state){state.goal=reviewGoal;state.workspace=primaryWorkspace}
   const planState = { plan: carriedPlan, touched: Boolean(state?.touched), updates: 0, goal:reviewGoal };
-  const requestedChange=mode==='agent'&&!planMode&&!isSubagent&&editRequest(resumeRequested?reviewGoal:latestUserText);
-  // Any request for an action (fix, change, install, delete, ...), with or without a file name.
-  const actionAsked=mode==='agent'&&!planMode&&!isSubagent&&actionRequest(resumeRequested?reviewGoal:latestUserText);
-  const unresolved=state?(state.unresolved ||= {}):{};
+  const checkActions = mode==='agent' && !planMode && !isSubagent;
+  const taskText = resumeRequested ? reviewGoal : latestUserText;
+  const work = state || { workspace: primaryWorkspace };
+  const unresolved = work.unresolved ||= {};
+  let requestedChange, actionAsked, fileGoals, needsTests, clarify;
+  function refreshRequirements() {
+    const inputs = inbox?.data.inputs || [];
+    const requests = [taskText, ...inputs.filter(d=>!d.origin || d.origin==='user').map(d=>d.text)];
+    requestedChange = checkActions && requests.some(editRequest);
+    actionAsked = checkActions && requests.some(actionRequest);
+    fileGoals = requestedChange ? explicitFileGoals(taskText,inputs) : [];
+    needsTests=checkActions && requests.some(requiresTestRun);
+    work.explicitDigest=requests.some(q=>/(?:sha[-_ ]?256|해시|checksum|\bhash\b|[a-f0-9]{64}|바이트|크기|\bbytes?\b|\bsize\b)/i.test(q));
+    work.protectedFiles=checkActions ? requests.flatMap(protectedFilePaths) : [];
+    clarify=checkActions && !resumed && !carriedPlan && !substantive.length &&
+      !lastUserMsg?.attachments?.length && requests.length===1 && bareEditRequest(taskText);
+  }
+  refreshRequirements();
   let missingAction=false;
   let actionProved=!!state?.actionProved;
   const outputs = outputPages();
@@ -4074,6 +4111,7 @@ export async function runChatOrAgentStream({
   let planFinishNudged = false;
   let claimNudged = false;
   let totalUsage, createdCheckpoint = null;
+  let questions;
   let settled = false, checkpointFailed=false;
   // Declared here: settleRun can append a checkpoint failure on any path.
   let fullAssistantText = '';
@@ -4126,7 +4164,7 @@ export async function runChatOrAgentStream({
     // The tools a session has loaded so far stay loaded, in the same order (cache)
     const toolMemory = autoContinue ? sessionTools.get(sessionId) || [] : [];
     const scaffold = history => untilAborted(buildRequestScaffold({
-      sessionId:isSubagent?undefined:sessionId,maxTokens,model,
+      sessionId:isSubagent?undefined:sessionId,maxTokens,model,headless,
       onNotice:(text)=>sendEvent('notice',{text}),signal,
       mode,
       messages: history,
@@ -4236,7 +4274,19 @@ export async function runChatOrAgentStream({
       fullAssistantText += text;
       sendEvent('delta', { text, step: state?.step });
     };
-    const stateChanged = () => collectedToolEvents.some(changedState);
+    const stateChanged = () => collectedToolEvents.some(changedState) ||
+      (resumed && Object.values(work.latestFiles || {}).some(f=>!f.unchanged));
+    const goalConfirmed = () => actionProved && fileGoals.length>0 &&
+      fileGoals.every(g=>g.check==='contains'||g.check==='absent') &&
+      !Object.keys(unresolved).some(k=>k.startsWith('goal:'));
+    const checkTests=()=>{
+      if(needsTests && missingTestRecord(work))unresolved['required:tests']='요청한 테스트 실행 및 통과 기록 없음';
+      else delete unresolved['required:tests'];
+    };
+    // The open checklist belongs to the session. A separate question can
+    // finish while the earlier plan stays pinned, including after a read.
+    const separateReply = () => carriedPlan && !planState.touched && !resumeRequested && !resumed &&
+      !planMode && !requestedChange && !actionAsked && !stateChanged();
     // A held report is shown after all, prefixed with the checks that are still open.
     let heldShown = false, heldLabels = [];
     const showHeld = text => {
@@ -4255,6 +4305,44 @@ export async function runChatOrAgentStream({
         loadedTools: catalog.loaded(),
         guard: progress.snapshot(), recovery: pendingRecovery, rejected: lastStepRejected });
       job.save();
+    };
+    questions=createQuestionFlow({
+      state:work, sessionId:sessionId||runId, sessionName:pushSessionLabel(sessionId,orchCtx),
+      settings:stepSettings,signal,save,
+      notify:form=>notifyPush({kind:'question',title:'에이전트가 의견을 기다려요',
+        body:form.sessionName+' · '+form.questions[0].question.replace(PUSH_SECRETISH,'$1…'),
+        tag:'question-'+form.id,url:pushOpenUrl(sessionId,mode),
+        ttl:form.deadline ? Math.max(1,Math.ceil((form.deadline-Date.now())/1000)) : 3600,
+      }).catch(()=>{}),
+      park:async fn=>{
+        const input=inbox?.request(signal);
+        const interrupt=()=>questions.interrupt();
+        input?.signal.addEventListener('abort',interrupt,{once:true});
+        try{
+          if(inbox?.pending)interrupt();
+          return await parked('question',fn);
+        }finally{
+          input?.signal.removeEventListener('abort',interrupt);
+          input?.close();
+        }
+      },
+    });
+    const questionResult=result=>{
+      if(result.answers?.length && result.source!=='previous'){
+        const clean=s=>String(s).replace(/\s+/g,' ').replace(/[\\*_`\[\]<>~|]/g,'\\$&');
+        const label={timeout:'시간 만료 · 자동 선택',autonomous:'자율 판단',delegated:'알아서 하기',user:'질문 답변'}[result.source];
+        const rows=result.answers.map(a=>[...a.values,a.text].filter(Boolean).map(clean).join(', ')+(a.reason?' — '+clean(a.reason):''));
+        notice('\n\n> **'+label+'** · '+rows.join('\n> ' )+'\n\n');
+      }
+      // A confirmed preference is evidence for the question only. ask_user
+      // is observational and never marks a file action or approval as proven.
+      return {output:JSON.stringify({...result,permissionGranted:false}),meta:{noEvidence:!result.answers?.length || result.source==='previous',decision:result.source}};
+    };
+    const deliverAnswer=async()=>{
+      const result=questionResult(await questions.take());
+      apiMessages.push({role:'user',content:'[Preference form result, no new permissions] '+result.output});
+      if(job)recordResult(state,{name:'ask_user',args:{action:'wait'},status:'done',...result});
+      save();
     };
     const refresh = (stage = 'working', details = {}) => {
       if (!job) return;
@@ -4329,9 +4417,12 @@ export async function runChatOrAgentStream({
     };
     const onResult = t => {
       collectedToolEvents.push(t);
-      if(!job)trackChecks(unresolved,t);
-      if(t.status==='done'&&!resultFailed(t.meta)&&!t.meta?.noEvidence&&
-         (t.meta?.fileChanged||t.meta?.asserted===true)) {
+      const good = t.status==='done' && !resultFailed(t.meta) && !t.meta?.noEvidence && !t.meta?.duplicateRead;
+      if(!job){
+        trackChecks(unresolved,t);
+        if(checkActions) recordWork(work,t,collectedToolEvents.length,good);
+      }
+      if(good && (t.meta?.fileChanged||t.meta?.asserted===true||t.meta?.fileVerified && fileGoals.length)) {
         actionProved=true;
         missingAction=false;
         if(state)state.actionProved=true;
@@ -4371,6 +4462,9 @@ export async function runChatOrAgentStream({
       }
       if (resumed) {
         checkpointRecorder?.restore(state.pendingCheckpoint,activeWorkspaces);
+        if(state.questionHistory?.length)apiMessages.push({role:'user',content:'[Prior preference decisions. No new permissions.] '+JSON.stringify(state.questionHistory)});
+        questions.restore();
+        if(questions.active)await deliverAnswer();
         const changed=await verifyWork(job,signal);
         for(const f of Object.values(state.latestFiles||{})){
           observedFiles.set(fileKey(path.resolve(f.workspace,f.path)),f.check==='absent'?null:f.expected);
@@ -4425,8 +4519,13 @@ export async function runChatOrAgentStream({
       save();
     }
 
+    let lastPreparationStep=-1;
     stepLoop: for (let step = state?.step || 0; !signal.aborted; step++) {
       parentAccount?.check();
+      // Keep going only while independent work produces new information.
+      // Park without another model request once the answer is the dependency.
+      if(questions.active && (questions.ready || inbox?.pending || (step>questions.step+1 && lastPreparationStep!==step-1) ||
+          step>=stepLimit-1 || planIsFinished(planState.plan)))await deliverAnswer();
       if (job) {
         state.step = step;
         save();
@@ -4452,6 +4551,7 @@ export async function runChatOrAgentStream({
       if(incoming){
         directResume = false;
         const next=inbox.take();
+        refreshRequirements();
         reviewRequested=false;
         pendingRecovery=null;
         let number=inbox.data.inputs.length-next.length;
@@ -4528,7 +4628,8 @@ export async function runChatOrAgentStream({
       } else if (boundary) {
         sendEvent('agent_continue', { reason: 'batch', steps: step, remaining: planOpenSteps(plan).length });
       }
-      const toolless = summaryOnly || limitSummary || blockerStep;
+      const toolless = summaryOnly || limitSummary || blockerStep || clarify;
+      if(clarify)apiMessages.push({role:'user',content:'[Clarification needed] The request names a file but gives no desired change. No action has been taken. Ask one brief question in the user’s language about the desired edit. Do not invent a replacement or claim completion.'});
       const hasNext = !toolless && (step + 1 < batchSize || autoContinue) && step + 1 < stepLimit;
 
       const body = {
@@ -4577,7 +4678,7 @@ export async function runChatOrAgentStream({
           body.tool_choice = 'auto';
         }
         if (!incoming && !review && !awaitingUser) {
-          const check = planWatch?.request(plan);
+          const check = !separateReply() && planWatch?.request(plan);
           if (check) {
             apiMessages.push({ role: 'user', content: check });
             if (nativeTools && allowNamedChoice) body.tool_choice = { type: 'function', function: { name: 'update_plan' } };
@@ -4618,17 +4719,10 @@ export async function runChatOrAgentStream({
           if(!shrinkNoticed&&!isSubagent){shrinkNoticed=true;notice('\n\n> 도구 결과가 모델 문맥 한도를 넘어 일부를 줄였습니다.\n\n')}
         }
       }
-      if(!review&&!recovery&&!awaitingUser&&requestedChange&&actionProved){
-        const criteria=explicitFileGoals(reviewGoal,inbox?.data?.inputs);
-        for(const proof of criteria){
-          const key='goal:'+proof.path;
-          // Local recheck of a literal requested by the user. Never expose file contents.
-          const match=await assertState(primaryWorkspace,proof,signal).catch(()=>null);
-          signal.throwIfAborted();
-          if(match?.meta.asserted)delete unresolved[key];
-          else unresolved[key]='요청한 값 확인 필요 · '+proof.path;
-        }
+      if(!recovery&&!awaitingUser&&requestedChange&&actionProved){
+        await verifyFileGoals(work,fileGoals,signal);
       }
+      checkTests();
       // A narrow factual response is checked before its first visible token.
       // Never buffer action runs or replace independently collected tool evidence.
       const checkMemory=!isSubagent&&!recovery&&!awaitingUser&&!requestedChange&&!summaryOnly&&
@@ -4637,7 +4731,7 @@ export async function runChatOrAgentStream({
           ...apiMessages.flatMap(m=>toolSources.get(m)||[]),
           ...deliveredSources(apiMessages),...savedSources,
         ]);
-      const holdAnswer=!review&&!recovery&&!awaitingUser&&((requestedChange&&!actionProved)||Object.keys(unresolved).length>0);
+      const holdAnswer=questions.active||clarify||(!review&&!recovery&&!awaitingUser&&((requestedChange&&!actionProved)||Object.keys(unresolved).length>0));
       lastRequest = { ...body, messages: undefined, venice_parameters: body.venice_parameters && { ...body.venice_parameters, enable_web_search: undefined } };
       if (body.tools) lastRequest.tool_choice = 'auto';
       let stepText = '', rawStepText = '';
@@ -4907,6 +5001,20 @@ export async function runChatOrAgentStream({
 
       if(signal.aborted)break;
       if (!recovery) lastStepText = stepText;
+      if(questions.active && !toolCalls.length){
+        await deliverAnswer();
+        continue;
+      }
+      if(clarify){
+        // Some providers spell out a tool invocation when tools are absent.
+        // Keep the draft buffered and publish only a real clarification.
+        const question=stepText.trim();
+        const callMarkup=/<(?:[｜|]DSML|tool_call|function=)|\[TOOL_CALLS\]|"function"\s*:|"arguments"\s*:/i;
+        finalAnswer=/[?？]/.test(question) && !callMarkup.test(question) && !toolCalls.length && !completionClaim(question)
+          ? question : /[가-힣]/.test(taskText) ? '파일에서 어떤 내용을 어떻게 바꿀까요?' : 'What should I change in the file?';
+        notice(finalAnswer);
+        break;
+      }
       if (photoStream && !review && !recovery && !toolCalls.length) acceptedPhotos = picks;
       if(checkMemory){
         const checked=toolCalls.length?null:checkMemory(stepText);
@@ -5038,7 +5146,7 @@ export async function runChatOrAgentStream({
           refresh('review');
           const auditRequest=inbox.request(signal);
           try {
-            verdict = await evaluate(job, model, reviewGoal, plan, auditRequest.signal, totalUsage, stepText);
+            verdict = await evaluate(job, model, reviewGoal, plan, auditRequest.signal, totalUsage, stepText, fileGoals);
             state.transportFailures = 0;
             delete state.transportSince;
           } catch (err) {
@@ -5047,7 +5155,7 @@ export async function runChatOrAgentStream({
             continue;
           } finally { auditRequest.close(); }
           save();
-          if(verdict.valid&&!verdict.pass&&!regathered&&!job.pending&&!budget().reason){
+          if(verdict.valid&&!verdict.pass&&!verdict.targetConflict&&!regathered&&!job.pending&&!budget().reason){
             const prior=state.sequence||0;
             const acquired=await collectProof(verdict);
             if(job.pending||signal.aborted)continue;
@@ -5089,6 +5197,15 @@ export async function runChatOrAgentStream({
           metrics.stale += verdict.ids.filter(id=>state.evidence.some(e=>e.id===id && e.stale)).length;
         }
         if (!verdict.pass) {
+          if (verdict.targetConflict) {
+            // An approving reviewer and a write to the wrong target disagree.
+            // Re-reading the unrelated file cannot resolve this. Preserve the
+            // checkpoint and reopen the plan, without endorsing the draft.
+            metrics.verified = 0;
+            state.gaps = verdict.gaps;
+            save();
+            break;
+          }
           readCache.clear();
           const gap = verdict.gaps.join(' · ');
           state.gaps = verdict.gaps;
@@ -5144,8 +5261,9 @@ export async function runChatOrAgentStream({
             continue;
           }
           // After real work the report stays visible, prefixed with the open checks.
-          if(!noAction)showHeld(stepText);
-          finalAnswer=stepText;
+          const wrongTarget = Object.keys(unresolved).some(k=>k.startsWith('goal:'));
+          if(!noAction && !wrongTarget)showHeld(stepText);
+          finalAnswer=wrongTarget?'':stepText;
           break;
         }
         // Claim-without-action guard: the user asked for an action, nothing in this turn changed
@@ -5153,7 +5271,7 @@ export async function runChatOrAgentStream({
         const userAskedForTools =
           ORCHESTRATION_INTENT_RE.test(latestUserText) ||
           activeTools.some((t) => t.function?.name && latestUserText.includes(t.function.name));
-        const claimWithoutAction = actionAsked && !holdAnswer && completionClaim(stepText) && !stateChanged();
+        const claimWithoutAction = (actionAsked || requestedChange) && !holdAnswer && completionClaim(stepText) && !stateChanged() && !goalConfirmed();
         if (
           useTools &&
           !isSubagent &&
@@ -5186,8 +5304,8 @@ export async function runChatOrAgentStream({
         // Do not restart an unrelated carried plan on a simple conversational turn.
         const working = planState.touched || collectedToolEvents.length > 0 || resumeRequested || resumed || Boolean(state?.consumed);
         const missingPlan = persistent && !planState.plan && working;
-        const checkPlan = (persistent && working) || planState.touched || (directResume && collectedToolEvents.length > 0)
-          || (autoContinue && (step + 1) % batchSize === 0 && collectedToolEvents.length > 0);
+        const checkPlan = !separateReply() && ((persistent && working) || planState.touched || (directResume && collectedToolEvents.length > 0)
+          || (autoContinue && (step + 1) % batchSize === 0 && collectedToolEvents.length > 0));
         if (
           useTools &&
           !isSubagent &&
@@ -5317,10 +5435,11 @@ export async function runChatOrAgentStream({
           reads.set(tc.id, read);
         }
       };
+      let askedThisBatch=questions.active;
       for (const [callIndex, tc] of toolCalls.entries()) {
         if (signal.aborted) break;
         const toolName = tc.function.name;
-        if (!considered.has(tc.id) && !lastStepRejected && !planState.plan?.readyForApproval && !inbox?.pending && !(job && budget().reason)) startReads(callIndex);
+        if (!askedThisBatch && !considered.has(tc.id) && !lastStepRejected && !planState.plan?.readyForApproval && !inbox?.pending && !(job && budget().reason)) startReads(callIndex);
         // "바로 전송" arrived: the remaining calls of this response are not started, the message goes first
         if (inbox?.waitingInputs?.some((d) => d.immediate)) {
           const skipped = SEND_NOW_SKIPPED;
@@ -5421,6 +5540,31 @@ export async function runChatOrAgentStream({
           continue;
         }
 
+        // Calls generated before a choice was received cannot depend on it.
+        if(toolName==='ask_user')askedThisBatch=true;
+        else if(askedThisBatch && !questions.allows(toolName,parsedArgs,step)){
+          const output='Not executed. Read the preference result before dependent work. No authorization was granted.';
+          sendEvent('tool_result',{id:tc.id,name:toolName,status:'error',output});
+          reply(tc,output);
+          continue;
+        }
+        if(work.protectedFiles.length && ['write_file','edit_file','apply_edits','delete_file'].includes(toolName) && !(toolName==='apply_edits'&&parsedArgs.preview_only)){
+          const targets=toolName==='apply_edits'?parsedArgs.edits?.map(e=>e.path):[parsedArgs.path];
+          const forbidden=work.protectedFiles.find(p=>targets?.some(f=>{
+            if(!f)return false;
+            const target=resolveWorkspaceTarget(activeWorkspaces,primaryWorkspace,parsedArgs.workspace,f);
+            const dest=path.resolve(primaryWorkspace,target.adjustedPath);
+            const rel=path.relative(dest,path.resolve(primaryWorkspace,p));
+            return !rel || (toolName==='delete_file' && !rel.startsWith('..') && !path.isAbsolute(rel));
+          }));
+          if(forbidden){
+            const output='Not executed. The user explicitly protected '+forbidden+'. Exclude it and retry only the permitted changes.';
+            sendEvent('tool_result',{id:tc.id,name:toolName,status:'error',output});
+            reply(tc,output);
+            onResult({id:tc.id,name:toolName,args:parsedArgs,status:'error',output,meta:{protectedTarget:true}});
+            continue;
+          }
+        }
         if(!isSubagent&&(sessionId||inbox)&&uncertainAction(toolName)&&partialDecisions(apiMessages)){
           const current=loadAllSessions().find(s=>s.id===sessionId&&s.mode==='agent'&&s.workspacePath&&path.resolve(s.workspacePath)===primaryWorkspace);
           const limits=reviewPriorLimits?[]:omittedRestrictions(current,toolName,parsedArgs,recheckedDecisions,apiMessages,inbox?.data.inputs);
@@ -5476,9 +5620,10 @@ export async function runChatOrAgentStream({
             }
           } catch (previewErr) {
             const errMsg = `Pre-check failed: ${previewErr.message}`;
-            sendEvent('tool_result', { id: tc.id, name: toolName, status: 'error', output: errMsg });
+            const meta=selectionFailure(toolName,previewErr);
+            sendEvent('tool_result', { id: tc.id, name: toolName, status: 'error', output: errMsg, meta });
             reply(tc, errMsg);
-            onResult({ id: tc.id, name: toolName, args: parsedArgs, status: 'error', output: errMsg });
+            onResult({ id: tc.id, name: toolName, args: parsedArgs, status: 'error', output: errMsg, meta });
             continue;
           }
 
@@ -5580,6 +5725,8 @@ export async function runChatOrAgentStream({
             if (read) {
               result = await read.done;
               readSources = read.sources;
+            } else if(toolName==='ask_user'){
+              result=questionResult(await questions.call(parsedArgs,step));
             } else result = job && toolName === 'wait_for_condition'
               ? await waitCondition(parsedArgs)
               : await (['apply_edits','write_file','edit_file','delete_file','skill_save','init_agents_md','run_powershell'].includes(toolName)
@@ -5608,6 +5755,8 @@ export async function runChatOrAgentStream({
           const visionAttached = Boolean(shots.length && supportsVision);
           const resultMeta = { ...(result.meta || {}), ...(visionAttached ? { visionAttached: true } : {}) };
           const resultStatus = resultFailed(resultMeta) ? 'error' : 'done';
+          if(questions.active && resultStatus==='done' && !resultMeta.noEvidence && !resultMeta.duplicateRead &&
+              !['ask_user','tool_search','update_plan'].includes(toolName))lastPreparationStep=step;
           if(automaticStep&&resultStatus==='done'&&resultMeta.fileVerified&&planState.plan===restoredPlan){
             planState.plan=applyPlanUpdate(planState.plan,{advance:true}).plan;
             sendEvent('plan_update',planState.plan);
@@ -5655,9 +5804,11 @@ export async function runChatOrAgentStream({
           });
         } catch (err) {
           const errText = `Tool error (${toolName}): ${err.message}`;
+          const meta=selectionFailure(toolName,err);
           sendEvent('tool_result', {
             id: tc.id,
             name: toolName,
+            meta,
             status: 'error',
             output: errText,
           });
@@ -5667,6 +5818,7 @@ export async function runChatOrAgentStream({
             name: toolName,
             args: parsedArgs,
             status: 'error',
+            meta,
             output: errText,
           });
         }
@@ -5762,16 +5914,31 @@ export async function runChatOrAgentStream({
         if (!hookRun.passed) hookFailed = failedHookName(hookRun);
       }
     }
-    const pendingPlan = planState.plan && (planState.plan.readyForApproval || !planIsFinished(planState.plan));
+    // A draft, review or post-turn hook may have taken time. Neither a prior
+    // check nor a reviewer pass can authorize completion for a different file
+    // version. Perform the final read after hooks and before reporting success.
+    if (checkActions && !signal.aborted && !pauseReason && !endState && !lastStepRejected &&
+        !planState.plan?.readyForApproval) {
+      await verifyFileGoals(work,fileGoals,signal);
+      checkTests();
+      const drift = await verifyVersions(work,activeWorkspaces,signal);
+      for (const file of drift) unresolved['version:'+file]='최종 파일 상태 불일치 · '+file;
+      metrics.stale += drift.length;
+    }
+    const pendingPlan = clarify || (!separateReply() && planState.plan && (planState.plan.readyForApproval || !planIsFinished(planState.plan)));
     // An action was asked for and the answer says it is done, but no tool changed anything.
-    const falseClaim = actionAsked && !lastStepRejected && !planState.plan?.readyForApproval && completionClaim(finalAnswer) && !stateChanged();
-    let unverified=mode==='agent'&&!planMode&&!lastStepRejected&&!planState.plan?.readyForApproval&&
-      (missingAction||(requestedChange&&!actionProved)||Object.keys(unresolved).length>0||falseClaim) && !metrics.verified;
-    if (hookFailed) { unverified = true; metrics.verified = 0; }
-    let outcome=endState?.outcome||(pauseReason?'paused':lastStepRejected||pendingPlan?'pending':unverified?'unverified':'completed');
+    const falseClaim = (actionAsked || requestedChange) && !lastStepRejected && !planState.plan?.readyForApproval && completionClaim(finalAnswer) && !stateChanged() && !goalConfirmed();
+    let unverified = Boolean(hookFailed || (mode==='agent' && !planMode && !clarify && !lastStepRejected && !planState.plan?.readyForApproval &&
+      (missingAction || (requestedChange && !actionProved) || Object.keys(unresolved).length>0 || falseClaim)));
+    if (unverified) metrics.verified = 0;
+    let outcome=endState?.outcome||(pauseReason?'paused':unverified?'unverified':lastStepRejected||pendingPlan?'pending':'completed');
     let unverifiedNote='';
     if(unverified&&!signal.aborted&&!pauseReason&&!lastStepRejected&&!endState){
       const labels=[...Object.values(unresolved).filter(l=>!heldLabels.includes(l)).slice(0,5),...(hookFailed?['post_turn 훅 실패: '+hookFailed]:[])];
+      if (Object.keys(unresolved).some(k=>k.startsWith('goal:')) && work.latestFiles) {
+        const paths=Object.values(work.latestFiles).filter(f=>!f.unchanged).slice(0,5).map(f=>f.path);
+        if(paths.length)labels.push('이번 실행에서 변경한 파일 · '+paths.join(', '));
+      }
       const noRecord=!stateChanged()?'실행 기록 없음':'요청한 변경을 확인할 수 있는 실행 결과가 없습니다.';
       unverifiedNote=labels.join(', ')||(heldShown?'':noRecord);
       if(unverifiedNote)notice('\n\n> 검증 보류 · '+unverifiedNote);
@@ -5827,7 +5994,7 @@ export async function runChatOrAgentStream({
       const cut = endState.outcome === 'truncated';
       notifyPush({
         kind: cut ? 'done' : 'error',
-        title: cut ? (mode === 'agent' ? '작업 완료 (잘림)' : '답변 완료 (잘림)') : endState.outcome === 'failed' ? '작업 실패' : '작업 일시 중지',
+        title: cut ? '답변 완료 (잘림)' : endState.outcome === 'failed' ? '작업 실패' : '작업 일시 중지',
         body: `${pushSessionLabel(sessionId, orchCtx)} · ${endState.message}`,
         tag: `run-${sessionId}`,
         url: pushOpenUrl(sessionId, mode),
@@ -5842,7 +6009,7 @@ export async function runChatOrAgentStream({
       }).catch(() => {});
       notifyPush({
         kind: 'done',
-        title: mode === 'agent' ? (metrics.verified ? '작업 완료 (검증됨)' : '작업 완료') : '답변 완료',
+        title: mode === 'agent' ? (metrics.verified ? '작업 완료 (검증됨)' : '응답 완료') : '답변 완료',
         body: `${pushSessionLabel(sessionId, orchCtx)} · ${fullAssistantText.trim().replace(/[#*_`>]+/g, '').slice(0, 200) || `${collectedToolEvents.length}개 도구 실행 완료`}`,
         tag: `run-${sessionId}`,
         url: pushOpenUrl(sessionId, mode),
@@ -5887,6 +6054,7 @@ export async function runChatOrAgentStream({
         ...(err.validation ? {code:'VENICE_VALIDATION', status:err.status, validation:err.validation} : {}) });
     }
   } finally {
+    questions?.dispose();
     if (job) preserveApproaches(sessionId, state);
     inbox?.close();
     parentSignal?.removeEventListener('abort', abortFromParent);

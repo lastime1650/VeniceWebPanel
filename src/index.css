@@ -1,6 +1,9 @@
 @import "tailwindcss" source("./");
 /* 글래스 UI 판: dark: 변형을 OS 설정이 아니라 <html class="dark"> 로 (스튜디오는 늘 어두움 — Liquid Glass 의 dark: 글자색도 이걸 따름) */
 @custom-variant dark (&:where(.dark, .dark *));
+/* 왼쪽 메뉴: 아이콘 위·글자 아래로 좁게 (창이 낮으면 한 줄짜리 모양 그대로) */
+@custom-variant tall (@media (min-height: 700px));
+@custom-variant max-tall (@media (max-height: 699.98px));
 @import "katex/dist/katex.min.css";
 
 /* Vite entry points only. Large local map inventories and comparison copies
@@ -11,6 +14,10 @@
 
 @theme {
   --breakpoint-xs: 26rem;
+  /* Secondary text: at least 4.5:1 on every dark panel (was #64748b, about 4:1 on the page and less on cards) */
+  --color-slate-500: #8391a7;
+  /* Hangul is not in the code fonts: name a clear one, or Windows falls back to a bitmap font */
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, 'D2Coding', 'Malgun Gothic', 'Apple SD Gothic Neo', 'Noto Sans KR', monospace;
 }
 
 :root {
@@ -59,7 +66,19 @@ body,
 code,
 pre,
 .font-mono {
-  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: var(--font-mono);
+}
+
+/* Small text: labels at least 11px, sentences and details 12px */
+.text-\[9px\],
+.text-\[9\.5px\],
+.text-\[10px\],
+.text-\[10\.5px\] {
+  font-size: 11px;
+}
+.text-\[11px\],
+.text-\[11\.5px\] {
+  font-size: 12px;
 }
 
 /* Custom Antigravity Scrollbar */
@@ -390,3 +409,59 @@ pre,
   to { opacity: 1; transform: translateY(0); }
 }
 .ag-plan-dock { animation: agPlanDockIn 180ms cubic-bezier(0.16, 1, 0.3, 1); }
+
+/* The first screen while the settings load: only seen when that takes a moment (StartScreen.tsx) */
+@keyframes agStartLate {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.ag-start-late { animation: agStartLate 200ms ease-out 500ms backwards; }
+
+/* One reading of the header row at its natural widths (src/components/rowFit.ts), never painted */
+[data-measure] {
+  flex-wrap: nowrap !important;
+  width: max-content !important;
+}
+[data-measure] [data-fit]:not(span) {
+  display: inline-flex !important;
+}
+[data-measure] span:is([data-fit], [data-short], [data-label], [data-name]) {
+  display: inline !important;
+}
+[data-measure] [data-keep] {
+  flex: none !important;
+  max-width: none !important;
+}
+[data-measure] [data-aside] {
+  display: none !important;
+}
+
+/* The phone keyboard is open (src/viewport.ts): the bottom menu gives its room to the conversation */
+.kb-open .kb-hide {
+  display: none !important;
+}
+
+/* Fingers: a larger area reacts to a tap than the button that is drawn */
+@media (pointer: coarse) {
+  /* In the base layer, so a button placed with "absolute" keeps its place */
+  @layer base {
+    .tap,
+    .tap-area button,
+    .tap-area [role='radio'] {
+      position: relative;
+    }
+  }
+  .tap::after,
+  .tap-area button::after,
+  .tap-area [role='radio']::after {
+    content: '';
+    position: absolute;
+    inset: -6px -4px;
+  }
+  .tap-area [role='radio']::after {
+    inset: -10px -2px;
+  }
+  .tap::after {
+    inset: -13px -6px;
+  }
+}

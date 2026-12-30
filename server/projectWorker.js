@@ -145,4 +145,4 @@ function analyze(){
     return {...base,selected:pos(src,chosen.getStart(src)),items};
   }finally{service.dispose()}
 }
-try{const data=analyze();parentPort.postMessage({data,index:nextIndex})}catch(e){parentPort.postMessage({error:e.message})}
+try{const data=analyze();parentPort.postMessage({data,index:nextIndex})}catch(e){parentPort.postMessage({error:e.message,code:e.code})}

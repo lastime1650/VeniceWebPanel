@@ -26,6 +26,9 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/media/')) return;
 
+  // Cached copy, and the app shell for page navigations (SPA routes)
+  const kept = () => caches.match(req).then((hit) => hit || (req.mode === 'navigate' ? caches.match('/') : undefined));
+
   // Network-first for HTML/JS/CSS so rebuilds are always immediately visible
   event.respondWith(
     fetch(req)
@@ -34,10 +37,11 @@ self.addEventListener('fetch', (event) => {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((c) => c.put(req, clone)).catch(() => {});
         }
+        // A proxy (Tailscale HTTPS) answers for a server that is not there yet: the page itself waits for it (StartScreen.tsx)
+        if (res.status >= 502 && res.status <= 504) return kept().then((hit) => hit || res);
         return res;
       })
-      // Offline: cached copy, and the app shell for page navigations (SPA routes)
-      .catch(() => caches.match(req).then((hit) => hit || (req.mode === 'navigate' ? caches.match('/') : undefined)))
+      .catch(kept)
   );
 });
 

@@ -315,6 +315,14 @@ function waitingOf(run, ext) {
   return {};
 }
 
+// A message the user typed that waits for its own turn. A saved Persistent run being resumed is not one.
+const typedByUser = (item) => item.origin === 'user' && !item.restored;
+function waitingMessages(id) {
+  const items = (queues.get(id) || []).filter(typedByUser);
+  return items.length ? items.map((it) => ({ id: it.id, preview: String(it.text || '').slice(0, 120),
+    files: it.attachments?.length || undefined, at: Date.parse(it.enqueuedAt) || undefined })) : undefined;
+}
+
 function entryView(e) {
   if (!e) return null;
   const run = runs.get(e.id);
@@ -334,6 +342,7 @@ function entryView(e) {
     // A turn started by a browser: `detached` once that browser went away and the server carries on
     external: ext ? { detached: ext.detached, mode: ext.mode } : undefined,
     queue: (queues.get(e.id) || []).length,
+    waiting: waitingMessages(e.id),
     turnInput: (run||ext)?.input?.accepting ? {
       runId:(run||ext).runId, pending:(run||ext).input.waitingInputs,
     } : undefined,
@@ -799,10 +808,12 @@ export async function restorePersistentRuns() {
       continue;
     }
     const entry = ensureEntry(id, { name: session.title });
-    const blocked = state.inFlight || state.plan?.readyForApproval || state.rejected || state.missingAttachment;
+    // Files are not in the journal, neither those of the request nor those sent during the run
+    const filesLost = state.missingAttachment || saved.inputs?.some((d) => d.attachmentNames?.length);
+    const blocked = state.inFlight || state.plan?.readyForApproval || state.rejected || filesLost;
     if (blocked) {
       const note = state.inFlight ? '서버 재시작 시 ' + state.inFlight + ' 실행 또는 승인 여부가 불확실합니다. 중복 실행을 막기 위해 현재 결과를 먼저 확인해 주세요.'
-        : state.missingAttachment ? '서버 재시작 후 첨부 자료를 복구할 수 없습니다. 자료를 다시 첨부해 주세요.'
+        : filesLost ? '서버 재시작 후 첨부 자료를 복구할 수 없습니다. 자료를 다시 첨부해 주세요.'
         : '사용자의 확인이나 승인이 필요합니다.';
       let partial = '';
       await mutateSessions(list => {
@@ -907,6 +918,45 @@ function noteDroppedAttachments(text, names) {
   return `${text || ''}\n\n[서버 재시작으로 첨부 ${names.length}개를 복구하지 못했습니다: ${names.slice(0, 8).join(', ')}. 필요하면 다시 첨부해 달라고 요청하세요.]`.trim();
 }
 
+/**
+ * A mid-turn input that its turn never read: a child's report returns to the inbox (nothing to queue then),
+ * a message becomes a queue item, so it starts the next turn.
+ */
+function unreadInput(e, input, hop) {
+  if (input.origin === 'event' && input.from) {
+    const report = (e.inbox || []).find((r) => r.from === input.from && r.delivered && r.text === input.text);
+    if (report) report.delivered = false;
+    else (e.inbox ||= []).push({ id: crypto.randomUUID(), from: input.from, name: registry.sessions[input.from]?.name || input.from,
+      kind: registry.sessions[input.from]?.kind || 'session', status: statusForOutcome(registry.sessions[input.from]?.outcome),
+      outcome: registry.sessions[input.from]?.outcome, text: String(input.text || ''), at: nowIso(),
+      delivered: false, hop: hop || 0 });
+    return null;
+  }
+  return { id: typeof input.id === 'string' ? input.id : crypto.randomUUID(), text: String(input.text || ''),
+    origin: ['user', 'parent'].includes(input.origin) ? input.origin : 'user', from: input.from || null,
+    enqueuedAt: Number.isFinite(input.at) ? new Date(input.at).toISOString() : nowIso(),
+    hop: input.origin === 'user' ? 0 : hop || 0 };
+}
+
+/**
+ * The turn is over (failed, paused, or finished while a message arrived): what it never read starts the next one
+ * instead of vanishing. After a stop the user has it back already (see takeBack), and a report must not start
+ * the session again by itself.
+ */
+function requeueUnread(turn) {
+  const e = registry.sessions[turn.sessionId];
+  const left = turn.input?.withdraw() || [];
+  if (!left.length || !e || e.status === 'deleted') return;
+  const stopped = Boolean(turn.stopReason || turn.st?.aborted);
+  const items = [];
+  for (const input of left) {
+    const item = unreadInput(e, input, turn.hop);
+    if (!item) e.holdAutoContinue ||= stopped;
+    else if (!stopped) items.push(input.files?.length ? { ...item, attachments: input.files } : item);
+  }
+  if (items.length) queues.set(turn.sessionId, [...items, ...(queues.get(turn.sessionId) || [])]);
+}
+
 /** Queues and pending mid-turn inputs saved before the restart go back into memory. */
 function restoreSavedQueues() {
   if (queueRestored) return;
@@ -934,23 +984,11 @@ function restoreSavedQueues() {
     const pending = inputs[id];
     for (const input of Array.isArray(pending?.items) ? pending.items : []) {
       if (!input || typeof input !== 'object') continue;
-      if (input.origin === 'event' && input.from) {
-        // A child report that the cut turn never read: hand it back to the inbox
-        const report = (e.inbox || []).find((r) => r.from === input.from && r.delivered && r.text === input.text);
-        if (report) report.delivered = false;
-        else (e.inbox ||= []).push({ id: crypto.randomUUID(), from: input.from, name: registry.sessions[input.from]?.name || input.from,
-          kind: registry.sessions[input.from]?.kind || 'session', status: statusForOutcome(registry.sessions[input.from]?.outcome),
-          outcome: registry.sessions[input.from]?.outcome, text: String(input.text || ''), at: nowIso(),
-          delivered: false, hop: pending.hop || 0 });
-        parentsToContinue.add(id);
-        continue;
+      const item = unreadInput(e, input, pending.hop);
+      if (!item) parentsToContinue.add(id);
+      else if (item.text.trim() || input.attachmentNames?.length) {
+        items.push({ ...item, text: noteDroppedAttachments(item.text, input.attachmentNames), restoredInput: true });
       }
-      if (!String(input.text || '').trim() && !input.attachmentNames?.length) continue;
-      items.push({ id: typeof input.id === 'string' ? input.id : crypto.randomUUID(),
-        text: noteDroppedAttachments(String(input.text || ''), input.attachmentNames),
-        origin: ['user', 'parent'].includes(input.origin) ? input.origin : 'user', from: input.from || null,
-        enqueuedAt: Number.isFinite(input.at) ? new Date(input.at).toISOString() : nowIso(),
-        hop: input.origin === 'user' ? 0 : pending.hop || 0, restoredInput: true });
     }
     for (const item of Array.isArray(saveQueues[id]) ? saveQueues[id] : []) {
       if (!item || typeof item !== 'object' || typeof item.id !== 'string' || started.has(item.id)) continue;
@@ -1076,6 +1114,53 @@ export function enqueueMessage(sessionId, { text, attachments, origin = 'user', 
   return { queued: q.length, running: runs.has(sessionId) };
 }
 
+// What goes back to the input box. Files whose content was too large to survive a restart are left out.
+const handBack = ({ id, text, files, attachments }) => ({ id, text: text || '',
+  attachments: (files || attachments || []).filter((a) => a?.dataUrl || a?.base64 || a?.extractedText || a?.url) });
+
+function dropQueued(sessionId, items) {
+  const rest = (queues.get(sessionId) || []).filter((it) => !items.includes(it));
+  if (rest.length) return void queues.set(sessionId, rest);
+  queues.delete(sessionId);
+  const at = pendingStarts.indexOf(sessionId);
+  if (at >= 0) pendingStarts.splice(at, 1);
+}
+
+/** Take back one message of the user before a model request has read it. Returns its text and files. */
+export function cancelMessage(sessionId, id) {
+  const [input] = liveTurn(sessionId)?.input.withdraw(id) || [];
+  const item = input || (queues.get(sessionId) || []).find((it) => it.id === id && typedByUser(it));
+  if (!item) throw new Error('이미 전달된 메시지라 취소할 수 없습니다.');
+  if (!input) {
+    dropQueued(sessionId, [item]);
+    const e = registry.sessions[sessionId];
+    if (e?.status === 'queued' && !queues.has(sessionId)) e.status = e.outcome ? statusForOutcome(e.outcome) : 'idle';
+    persistRegistry();
+    emitStatus(sessionId);
+    resolveWaiters();
+  }
+  scheduleQueueSave();
+  return handBack(item);
+}
+
+/** The user stops this turn: the messages it has not read go back to the input box instead of being lost. */
+export function takeBack(sessionId, runId) {
+  const turn = liveTurn(sessionId);
+  if (!turn || (runId && turn.runId !== runId)) return [];
+  try {
+    const left = turn.input.withdraw();
+    const e = registry.sessions[sessionId];
+    // Reports of child sessions stay unread until the user's next message
+    for (const input of left) if (input.origin === 'event' && !unreadInput(e, input, turn.hop)) e.holdAutoContinue = true;
+    if (left.length) scheduleQueueSave();
+    return left.filter((d) => (d.origin || 'user') === 'user').map(handBack);
+  } catch (err) {
+    // Never keep a stop from happening
+    console.error('[runtime] could not hand the waiting messages back:', err.message);
+    return [];
+  }
+}
+
 /**
  * Stop a session and its whole subtree: every descendant's running turn is aborted and its queue
  * cleared. Stopped sessions are not continued automatically by reports that arrive afterwards
@@ -1098,8 +1183,10 @@ function stopOne(sessionId, reason) {
     e.holdAutoContinue = true;
     persistRegistry();
   }
-  const hadQueue = (queues.get(sessionId) || []).length+(liveTurn(sessionId)?.input.waitingInputs.length||0);
-  if (queues.get(sessionId)?.some(item => item.restored)) dropJob(sessionId);
+  const queued = queues.get(sessionId) || [];
+  const hadQueue = queued.length+(liveTurn(sessionId)?.input.waitingInputs.length||0);
+  const returned = reason === 'user' ? [...takeBack(sessionId), ...queued.filter(typedByUser).map(handBack)] : undefined;
+  if (queued.some(item => item.restored)) dropJob(sessionId);
   queues.delete(sessionId);
   const idx = pendingStarts.indexOf(sessionId);
   if (idx >= 0) pendingStarts.splice(idx, 1);
@@ -1127,7 +1214,7 @@ function stopOne(sessionId, reason) {
     resolveWaiters();
     pumpPending();
   }
-  return { stopped: Boolean(run || ext), clearedQueue: hadQueue };
+  return { stopped: Boolean(run || ext), clearedQueue: hadQueue, returned };
 }
 
 // ---------- scheduler ----------
@@ -1770,6 +1857,7 @@ async function finishExternal(ext) {
     });
   }
   ext.input?.close();
+  requeueUnread(ext);
   externalRuns.delete(sessionId);
   externalBusy.delete(sessionId);
   scheduleQueueSave();
@@ -2088,6 +2176,7 @@ async function startRun(sessionId, item) {
     return null;
   });
 
+  requeueUnread(run);
   runs.delete(sessionId);
   if (!run.parked) activeCount = Math.max(0, activeCount - 1);
 

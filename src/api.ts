@@ -15,6 +15,7 @@ import type {
   PushConfig,
   PushDevice,
   PushResult,
+  TakenBack,
   VeniceCharacter,
   VeniceModel,
 } from './types';
@@ -23,7 +24,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || `HTTP ${res.status}`);
+    throw Object.assign(new Error(data?.error || `HTTP ${res.status}`), { status: res.status });
   }
   return data as T;
 }
@@ -117,7 +118,7 @@ export const api = {
   },
 
   abortRun: (runId: string, sessionId?: string) =>
-    requestJson<{ ok: boolean; aborted: boolean }>('/api/chat/abort', {
+    requestJson<{ ok: boolean; aborted: boolean; returned?: TakenBack[] }>('/api/chat/abort', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ runId, sessionId }),
@@ -149,6 +150,11 @@ export const api = {
     requestJson<{ data: SessionLedgerEntry[] }>(
       `/api/session-ledger${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`
     ).then((r) => r.data || []),
+  questions: () => requestJson<import('./types').QuestionSnapshot>('/api/agent/questions', {cache:'no-store',signal:AbortSignal.timeout(7000)}),
+  answerQuestion: (id:string, body:{ sessionId:string; action:'extend'|'answer'|'auto'; deadline?:number|null; answers?:import('./types').QuestionAnswer[] }) =>
+    requestJson<import('./types').QuestionSnapshot>('/api/agent/questions/'+encodeURIComponent(id), {
+      method:'POST', headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(10000),
+    }),
   getRuntimeState: () =>
     requestJson<{ maxConcurrent: number; active: number; sessions: RuntimeSessionView[] }>('/api/runtime/state', {signal:AbortSignal.timeout(5000)}),
   runtimeEnqueue: (sessionId: string, body: { text: string; attachments?: any[]; config?: Record<string, any>;
@@ -157,13 +163,19 @@ export const api = {
       `/api/runtime/sessions/${encodeURIComponent(sessionId)}/messages`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
     ),
+  /** Take back a message that still waits. Fails when a model request has it already. */
+  cancelQueued: (sessionId: string, messageId: string) =>
+    requestJson<{ ok: boolean } & TakenBack>(
+      `/api/runtime/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}`,
+      { method: 'DELETE' }
+    ),
   runtimeSteer: (sessionId: string, assistantId: string, text: string) =>
     requestJson<{ ok: boolean }>(
       `/api/runtime/sessions/${encodeURIComponent(sessionId)}/steer`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ assistantId, text }) }
     ),
   runtimeStop: (sessionId: string) =>
-    requestJson<{ ok: boolean; stopped: boolean; clearedQueue: number }>(
+    requestJson<{ ok: boolean; stopped: boolean; clearedQueue: number; returned?: TakenBack[] }>(
       `/api/runtime/sessions/${encodeURIComponent(sessionId)}/stop`,
       { method: 'POST', signal: AbortSignal.timeout(5000) }
     ),

@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import {scopedPath} from './agentChecks.js';
-import {runPowerShellCommand} from './workspace.js';
+import {resolveWorkspaceTarget,runPowerShellCommand} from './workspace.js';
 
 const file={type:'string',minLength:1};
 const files={type:'array',items:file,minItems:1,maxItems:64};
@@ -60,7 +60,11 @@ export async function inspectProject(root,args,signal){
 export async function testSelection(root,args,signal){
   if(args.tests&&args.roots)throw Error('Use roots only for changed-file test discovery.');
   if(Boolean(args.tests)===Boolean(args.changed))throw Error('Supply either tests or changed paths.');
-  const r=await analyzeProject(root,{...args,operation:'tests',path:args.changed?.[0]||args.tests?.[0]},signal);
+  // Use the same workspace-relative path as read_file. Keep real nested
+  // directories with the same name as the workspace, and the worker checks.
+  const relative=p=>resolveWorkspaceTarget([root],root,root,p).adjustedPath;
+  const tests=args.tests?.map(relative), changed=args.changed?.map(relative);
+  const r=await analyzeProject(root,{...args,tests,changed,operation:'tests',path:changed?.[0]||tests?.[0]},signal);
   const runner=args.runner||'node';
   const belongs=t=>t.runner===runner||Boolean(args.tests&&t.runner==='unknown');
   const selected=r.items.filter(belongs).map(t=>t.path);

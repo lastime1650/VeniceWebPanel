@@ -61,7 +61,7 @@ function runWorker(root,args,signal,heapMiB,deadline){
       }catch(e){reject(e)}
     }
     signal?.addEventListener('abort',cancel,{once:true});
-    worker.once('message',msg=>finish(msg.error?Error(msg.error):null,msg));
+    worker.once('message',msg=>finish(msg.error?Object.assign(Error(msg.error),{code:msg.code}):null,msg));
     worker.once('error',e=>finish(e));
     worker.once('exit',code=>{if(!settled)finish(Error('Analysis worker stopped ('+code+')'))});
   });

@@ -244,6 +244,7 @@ async function deliver(dev, payload, { ttl, urgency, topic }) {
 
 const KIND_DEFAULTS = {
   approval: { urgency: 'high', ttl: 1800, requireInteraction: true, renotify: true },
+  question: { urgency: 'high', ttl: 90, requireInteraction: true, renotify: true },
   plan: { urgency: 'high', ttl: 3600, requireInteraction: true, renotify: true },
   handoff: { urgency: 'high', ttl: 900, requireInteraction: true, renotify: true },
   error: { urgency: 'normal', ttl: 86_400 },

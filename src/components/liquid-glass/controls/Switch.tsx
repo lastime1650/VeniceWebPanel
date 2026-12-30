@@ -12,6 +12,8 @@ import { useGlassCanvas } from './glass/useGlassCanvas'
 import { focusRing, usePlainControl, useSyncedState, type Theme } from './shared'
 
 export type SwitchProps = {
+  /** Of the button itself, for a label of your own (then `label=""`). */
+  id?: string
   checked?: boolean
   onChange?: (checked: boolean) => void
   label?: string
@@ -45,6 +47,7 @@ export function Switch(props: SwitchProps) {
 }
 
 function LiteSwitch({
+  id: given,
   checked = false,
   onChange,
   label = 'Notifications',
@@ -56,7 +59,8 @@ function LiteSwitch({
   disabled = false,
   name,
 }: SwitchProps) {
-  const id = useId()
+  const own = useId()
+  const id = given ?? own
   const [on, setOn] = useSyncedState(checked, onChange)
   const h = heights[size]
   const w = Math.round(h * 1.85)
@@ -103,6 +107,7 @@ function LiteSwitch({
 }
 
 function GlassSwitch({
+  id: given,
   checked = false,
   onChange,
   label = 'Notifications',
@@ -117,7 +122,8 @@ function GlassSwitch({
   refraction = 26,
   knobBounce = 0.3,
 }: SwitchProps) {
-  const id = useId()
+  const own = useId()
+  const id = given ?? own
   const [on, setOn] = useSyncedState(checked, onChange)
   const unit = heights[size] / TRACK.h
   const w = TRACK.w * unit

@@ -21,6 +21,12 @@ import {
   type PendingKind,
 } from './AgentRunStatus';
 import { AgentPlanDock } from './AgentPlanDock';
+import { draftKeyOf, useComposerDraft } from './composerDraft';
+import { WaitingMessages } from './WaitingMessages';
+import { fullTime, periodOf, shortTime } from './sessionDates';
+import { useRowFit } from './rowFit';
+import { useScreenRoom } from '../viewport';
+import { useBackCloses } from '../useBackCloses';
 import {
   Plus,
   Trash2,
@@ -60,6 +66,7 @@ import {
   Save,
   UserCheck,
   ScrollText,
+  MoreHorizontal,
   MoreVertical,
   Pencil,
   CopyPlus,
@@ -133,6 +140,7 @@ import type {
   PermissionMode,
   PublicSettings,
   SystemPromptPreset,
+  TakenBack,
   ToolEventItem,
   VeniceCharacter,
   VeniceModel,
@@ -290,6 +298,7 @@ const TOOL_LABELS: Record<string, string> = {
   mobile_notifications: 'Mobile Notifications',
   mobile_info: 'Mobile Info',
   update_plan: 'Update Plan',
+  ask_user: '사용자 질문',
   deep_research: 'Deep Research',
   run_subagent: 'Run Subagent',
   run_parallel_subagents: 'Parallel Subagents',
@@ -403,6 +412,14 @@ type ApprovalOutcome = 'ok' | 'expired' | 'error';
 // ---------- 글래스 컨트롤 모양 (한 줄 = 한 size; 유리 버튼 사이 8px 이상) ----------
 /** 평평한 판 위의 유리 버튼: 엷은 흰빛을 칠한 유리 (맑은 유리는 휠 것이 없어 회색 알약으로만 보임) */
 const GLASS_QUIET = 'bg-[#262a36] text-slate-100';
+/** Who gets the free room of the header first */
+const HEADER_ORDER = ['persistent', 'think', 'web', 'plan', 'character', 'names', 'prompt', 'uncensored', 'photos', 'router'];
+/** Web and thinking of a chat header: always in sight */
+const HEADER_CHAT = 'contents lg:inline-flex lg:shrink-0 lg:order-3 lg:empty:hidden';
+/** Buttons of a list row: always there for fingers; with a mouse they take room (from the title) only while pointed at or focused */
+const ROW_ACTION =
+  'inline-flex items-center justify-center min-h-6 rounded-lg overflow-hidden pointer-coarse:min-w-10 pointer-coarse:min-h-10 pointer-coarse:p-1 ' +
+  'pointer-fine:w-0 pointer-fine:opacity-0 pointer-fine:group-hover:w-6 pointer-fine:group-hover:opacity-100 pointer-fine:focus-visible:w-6 pointer-fine:focus-visible:opacity-100';
 /** 아이콘만 있는 sm(32px) 유리 버튼 */
 const GLASS_ICON_SM = 'w-8 !px-0';
 /** 켜진 토글의 유리 색 (원래 칩의 색 그대로, 조금 더 진하게) */
@@ -512,6 +529,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   // sends it back, so the server can tell a stale page copy and merge instead of dropping other turns.
   const revsRef = useRef<Record<string, number>>({});
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const activeIdRef = useRef(activeSessionId);
+  activeIdRef.current = activeSessionId;
   // Approval requests the server said it no longer knows (restart / expiry): shown as 만료됨
   const [expiredApprovals, setExpiredApprovals] = useState<ReadonlySet<string>>(() => new Set());
   // Assistant message whose error happened on this page just now (announced with role="alert")
@@ -559,8 +578,10 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const [showParams, setShowParams] = useState(false);
 
   // Composer state
-  const [input, setInput] = useState('');
-  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  // Typed but not sent: kept per conversation
+  const draftKey = draftKeyOf(activeSessionId, mode);
+  const { input, setInput, attachments, setAttachments, insertDraft, carryDraft, carryTyped, clearSent, attachTo, putBack, forgetDraft } =
+    useComposerDraft<Attachment>(draftKey);
   const [uploading, setUploading] = useState(false);
   const uploadsRef = useRef(0);
   const bgSendBusy = useRef(false);
@@ -591,6 +612,35 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const [rightTab, setRightTab] = useState<
     'inspector' | 'terminal' | 'git' | 'browser' | 'canvas' | 'checkpoints' | 'processes'
   >('inspector');
+  // Phone back button closes an open drawer
+  useBackCloses(!isDesktop && (leftOpen || (rightOpen && (mode === 'agent' || rightTab === 'canvas'))), () => {
+    setLeftOpen(false);
+    setRightOpen(false);
+  });
+  // Keyboard open or a low window (phone on its side): the conversation gets the room
+  const room = useScreenRoom();
+  const cramped = !isDesktop && (room.keyboard || room.low);
+  const [touchInput] = useState(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches);
+  /** The less used session settings are folded behind one button. A desktop keeps them open if left open. */
+  const [headerMore, setHeaderMore] = useState(() => {
+    try {
+      return window.innerWidth >= 1024 && localStorage.getItem('venice.headerMore') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const toggleHeaderMore = () => {
+    const next = !headerMore;
+    setHeaderMore(next);
+    if (!isDesktop) return;
+    try {
+      localStorage.setItem('venice.headerMore', next ? '1' : '0');
+    } catch {}
+  };
+  useEffect(() => {
+    if (room.keyboard || !isDesktop) setHeaderMore(false);
+  }, [room.keyboard, isDesktop]);
+  const [planPeek, setPlanPeek] = useState<string | null>(null);
   const [planMode, setPlanMode] = useState(false);
   const promptForRequest = (planning: boolean) =>
     mode === 'agent' && activePromptId === 'frontier-agent-max'
@@ -687,11 +737,10 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       createNewSession();
       openedByPayload.current = switching;
     }
-    if (incomingPayload.attachment) {
-      setAttachments((prev) => [...prev, incomingPayload.attachment!]);
+    if (incomingPayload.attachment || incomingPayload.prompt) {
+      insertDraft({ text: incomingPayload.prompt, files: incomingPayload.attachment ? [incomingPayload.attachment] : undefined });
     }
     if (incomingPayload.prompt) {
-      setInput((prev) => (prev.trim() ? `${prev}\n\n${incomingPayload.prompt}` : incomingPayload.prompt!));
       setTimeout(() => textareaRef.current?.focus(), 60);
     }
     // From a notification: open that session (fetching the list if it is not loaded yet) and/or a panel.
@@ -704,8 +753,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         api
           .getSessions()
           .then((list) => {
-            for (const s of list) noteRev(s);
-            setSessions(list);
+            adoptList(list);
             if (list.some((s) => s.id === id)) setActiveSessionId(id);
           })
           .catch(() => {});
@@ -730,6 +778,22 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     if (typeof rev !== 'number' || known === undefined || rev <= known) return;
     if (rev === known + 1) revsRef.current[id] = rev;
     else refetchSession(id);
+  };
+  // The stored list arrives. What was started here while it was on its way stays: conversations it does not
+  // know yet, the one that is being answered, and copies that are not older than its own.
+  const adoptList = (list: ChatSession[]) => {
+    const mine = new Set(
+      list.filter((s) => localStreamingIdRef.current === s.id || (revsRef.current[s.id] ?? -1) >= (s.rev ?? 0)).map((s) => s.id)
+    );
+    for (const s of list) noteRev(s);
+    setSessions((prev) => {
+      const here = new Map(prev.map((s) => [s.id, s]));
+      const stored = new Set(list.map((s) => s.id));
+      return [
+        ...prev.filter((s) => !stored.has(s.id)),
+        ...list.filter((s) => !deletedIds.current.has(s.id)).map((s) => (mine.has(s.id) && here.get(s.id)) || s),
+      ];
+    });
   };
   // The server's merged copy replaces the page's. Messages of this page's own turn (keepLocal), and
   // everything while this page streams the session, are newer here than in the stored copy: keep
@@ -785,17 +849,19 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   // that was killed in the background comes back to the same conversation, running turn included)
   useEffect(() => {
     api.getSessions().then((list) => {
-      for (const s of list) noteRev(s);
-      setSessions(list);
+      adoptList(list);
+      // On a slow connection a conversation may have been started, or the mode changed, before the list came
+      if (activeIdRef.current) return;
+      const now = lastModeRef.current ?? mode;
       let last: ChatSession | undefined;
       try {
-        const saved = localStorage.getItem(ACTIVE_SESSION_KEY(mode));
-        last = saved ? list.find((s) => s.id === saved && s.mode === mode) : undefined;
+        const saved = localStorage.getItem(ACTIVE_SESSION_KEY(now));
+        last = saved ? list.find((s) => s.id === saved && s.mode === now) : undefined;
       } catch {}
       if (last) {
-        const restore = last;
-        setActiveSessionId((cur) => cur ?? restore.id);
-        if (restore.model) setModelId(restore.model);
+        carryTyped();
+        setActiveSessionId(last.id);
+        if (last.model) setModelId(last.model);
       }
     }).catch(() => {});
     api.getPersistentDefaults().then(({ minutes, tokens, usd }) => setPersistentDefaults({ minutes, tokens, ...(usd ? { usd } : {}) }));
@@ -1161,6 +1227,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     });
   };
   const pendingInputs = turnInput?.pending ?? [];
+  // Messages that wait for their own turn, behind the running one or for a free slot
+  const waitingTurns = (activeSession && runtime[activeSession.id]?.waiting) || [];
   const draftReady = Boolean(input.trim() || attachments.length);
   const saveLimits = (value: PersistentLimits) => {
     if (!activeSession) { setDraftLimits(value); return; }
@@ -1188,6 +1256,20 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       if (target) persistSession({ ...target, plan }).catch(() => {});
     }
   };
+  const headerFlags = [
+    ...(mode === 'agent' && planMode ? [{ key: 'plan', label: 'Plan', dot: 'bg-amber-400', text: 'text-amber-300' }] : []),
+    ...(mode === 'agent' && persistentMode ? [{ key: 'persistent', label: 'Persistent', dot: 'bg-emerald-400', text: 'text-emerald-300' }] : []),
+    ...(mode === 'agent' && Object.entries(runtime).some(([id, r]) => id !== activeSession?.id && isRuntimeActive(r))
+      ? [{ key: 'running', label: '백그라운드 실행 중', dot: 'bg-sky-400', text: 'text-sky-300' }] : []),
+  ];
+  const headerSummary = mode !== 'agent' ? [] : [
+    ...(modelCaps.supportsWebSearch ? [{ key: 'web', label: `Web ${webSearch}` }] : []),
+    ...(modelCaps.supportsReasoningEffort && reasoningEffort ? [{ key: 'think', label: reasoningEffort }] : []),
+  ];
+  // Little room, or a finished plan on a phone: the plan is one line until it is opened
+  const planDone = !!activePlan && planIsFinished(activePlan);
+  const planFolds = cramped || (!isDesktop && planDone);
+  const planPeekKey = `${activeSession?.id}:${cramped}`;
   const togglePlanCollapsed = () =>
     setPlanCollapsed((v) => {
       try {
@@ -1415,13 +1497,47 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     return { calibration: null, lastTurn: null };
   }, [activeSession]);
 
+  // Ctrl+K search conversations · Ctrl+Shift+O new one · Ctrl+\ sidebar. Only while this screen is the one shown.
+  const shortcutRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  shortcutRef.current = (e) => {
+    if (e.defaultPrevented || e.isComposing || e.altKey || !(e.ctrlKey || e.metaKey) || !timelineRef.current?.offsetParent) return;
+    const search = !e.shiftKey && e.code === 'KeyK';
+    const fresh = e.shiftKey && e.code === 'KeyO';
+    const sidebar = !e.shiftKey && (e.code === 'Backslash' || e.code === 'IntlBackslash');
+    if (!search && !fresh && !sidebar) return;
+    e.preventDefault();
+    // A dialog waits for its answer first
+    if (document.querySelector('[role="alertdialog"], [role="dialog"][aria-modal="true"]')) return;
+    if (sidebar) setLeftOpen((v) => !v);
+    else if (search) {
+      setLeftOpen(true);
+      setLeftTab('sessions');
+      window.setTimeout(() => {
+        const field = document.querySelector<HTMLInputElement>('input[aria-label="세션 검색"]');
+        field?.focus();
+        field?.select();
+      }, 60);
+    } else {
+      createNewSession();
+      window.setTimeout(() => textareaRef.current?.focus(), 60);
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => shortcutRef.current(e);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
+
   const totalModeSessions = useMemo(
     () => sessions.filter((s) => s.mode === mode).length,
     [sessions, mode]
   );
 
   const visibleSessions = useMemo(() => {
-    const byMode = sessions.filter((s) => s.mode === mode);
+    // Last used first, so the periods in the list follow each other
+    const byMode = sessions
+      .filter((s) => s.mode === mode)
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
     const q = sessionSearch.trim().toLowerCase();
     if (!q) return byMode;
     return byMode.filter(
@@ -1528,11 +1644,19 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     }, smooth ? 450 : 60);
   }, []);
 
+  // Reading further up: offer the way back to the end
+  const [farFromEnd, setFarFromEnd] = useState(false);
+  const measureEnd = useCallback(() => {
+    const pane = timelineRef.current;
+    if (pane) setFarFromEnd(!stickToBottomRef.current && pane.scrollHeight - pane.scrollTop - pane.clientHeight > 320);
+  }, []);
   const handleTimelineScroll = useCallback(() => {
     const pane = timelineRef.current;
-    if (!pane || programmaticScrollRef.current) return;
+    if (!pane) return;
+    measureEnd();
+    if (programmaticScrollRef.current) return;
     stickToBottomRef.current = isNearBottom(pane);
-  }, [isNearBottom]);
+  }, [isNearBottom, measureEnd]);
 
   const handleTimelineWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
     if (e.deltaY < 0) {
@@ -1573,6 +1697,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     if (!pane || !content) return;
     let rafId = 0;
     const follow = () => {
+      measureEnd();
       if (!stickToBottomRef.current) return;
       if (rafId) cancelAnimationFrame(rafId);
       rafId = requestAnimationFrame(() => {
@@ -1587,7 +1712,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       ro.disconnect();
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [activeSession?.id, scrollTimelineToBottom]);
+  }, [activeSession?.id, scrollTimelineToBottom, measureEnd]);
 
   useEffect(() => {
     const pane = timelineRef.current;
@@ -1644,6 +1769,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       showToast(`세션을 삭제하지 못했습니다: ${err?.message || '오류'}`, 'error');
       return;
     }
+    forgetDraft(s.id);
     // A turn this page is streaming ends here, and is not saved again
     const turn = localTurn.current;
     if (turn?.sessionId === s.id) {
@@ -1697,6 +1823,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         setSessions((prev) => prev.map((x) => (x.id === rebound.id ? rebound : x)));
         persistSession(rebound).catch(() => {});
       } else {
+        carryDraft();
         setActiveSessionId(null);
         note = ' 이전 세션은 원래 폴더에 남고, 다음 메시지부터 새 세션이 시작됩니다.';
       }
@@ -1716,6 +1843,25 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   }, [activePromptId, systemPrompt, settings.customPrompts]);
 
   const activePromptTokens = useMemo(() => estimateTokens(contextPrompt), [contextPrompt]);
+
+  // ---------- Desktop header: whatever room is left shows the settings used most, unfolded the rest stands below ----------
+  const headerRowRef = useRef<HTMLDivElement>(null);
+  const headerCost = sessionMetrics.estimatedUsd !== null && sessionMetrics.totalTokens > 0
+    ? `~$${sessionMetrics.estimatedUsd.toFixed(sessionMetrics.estimatedUsd < 0.01 ? 4 : 2)}`
+    : '';
+  const headerFit = useRowFit(headerRowRef, isDesktop, HEADER_ORDER, [
+    mode, rightOpen, activeModel?.model_spec?.name, modelId, workspacePath, planMode, persistentMode, webSearch, reasoningEffort,
+    headerFlags.length, headerCost.length, activePromptLabel, activePromptTokens, uncensoredDirect, effectivePhotoMode, smartRouter, characterSlug, characters.length,
+    modelCaps.supportsWebSearch, modelCaps.supportsReasoningEffort,
+  ].join('|'));
+  // Places in the desktop row: 0 sidebar and model · 1 right group and 2 its line end (two rows) · 3 basic controls ·
+  // 4-6 optional ones that fit · 10 right group (one row) · 11 divider · 12 the rest, unfolded
+  const headerRest = !headerMore ? 'hidden' : isDesktop ? 'inline-flex shrink-0 my-0.5 order-12 empty:hidden' : 'contents';
+  const fitClass = (key: string, order: string) =>
+    isDesktop && headerFit.keys.includes(key) ? `inline-flex shrink-0 ${order}` : headerRest;
+  const flagsOut = headerFlags.filter((f) => !headerFit.keys.includes(f.key));
+  const summaryOut = flagsOut.length || headerFit.labels < 2 ? [] : headerSummary.filter((x) => !headerFit.keys.includes(x.key));
+  const headerNamed = headerFit.labels > 0 && (flagsOut.length > 0 || summaryOut.length > 0 || headerCost !== '');
 
   const handleApplySystemPrompt = async ({
     presetId,
@@ -1754,6 +1900,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const handleFilesSelected = async (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
+    const where = draftKey;
     uploadsRef.current++;
     setUploading(true);
     setStreamError('');
@@ -1761,7 +1908,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       const shouldAutoTranscribe = !modelCaps.supportsAudioInput;
       for (const file of list) {
         const att = await api.uploadFile(file, shouldAutoTranscribe);
-        setAttachments((prev) => [...prev, att]);
+        attachTo(where, att);
       }
     } catch (err: any) {
       setStreamError(`파일 업로드 실패: ${err.message}`);
@@ -1920,6 +2067,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           updatedAt: new Date().toISOString(),
         };
         setSessions((prev) => [target!, ...prev]);
+        carryDraft();
         setActiveSessionId(target.id);
         setDraftWebSearch(undefined);
         setDraftPersistent(false);
@@ -1960,10 +2108,9 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         },
       });
       // What was typed or attached while this was on its way belongs to the next message
-      if (clearInput) setInput((prev) => (prev.trim() === text ? '' : prev));
-      if (!keepAttachments) setAttachments((prev) => prev.filter((a) => !activeAttachments.some((v) => v.id === a.id)));
+      clearSent(target.id, clearInput ? text : null, keepAttachments ? [] : activeAttachments);
       showToast(
-        r.midTurn ? '다음 모델 요청에 반영합니다.' : r.running ? `백그라운드 대기열에 추가했습니다 (${r.queued}번째).` : '백그라운드에서 실행을 시작했습니다. 창을 닫아도 계속됩니다.',
+        r.midTurn ? '다음 모델 요청에 반영합니다.' : r.queued > 0 ? `대기열에 넣었어요 (${r.queued}번째). 앞선 작업이 끝나면 실행해요.` : '백그라운드에서 실행을 시작했습니다. 창을 닫아도 계속됩니다.',
         'success'
       );
     } catch (err: any) {
@@ -1973,6 +2120,36 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         setSessions((prev) => prev.map((s) => (s.id === before.id ? { ...s, messages: before.messages } : s)));
         await persistSession(before).catch(() => {});
       }
+    }
+  };
+
+  // Messages that were sent but never read return to the input box of their conversation, ready to be edited
+  const returnToComposer = (sid: string, back?: TakenBack[]) => {
+    if (!back?.length) return;
+    const text = back.map((m) => m.text).filter((t) => t.trim()).join('\n\n');
+    if (!putBack(sid, text, back.flatMap((m) => m.attachments))) return;
+    setTimeout(() => {
+      const t = textareaRef.current;
+      if (!t) return;
+      t.focus();
+      t.setSelectionRange(text.length, text.length);
+    }, 40);
+  };
+  const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
+  const cancelWaiting = async (sid: string, id: string) => {
+    if (cancelling.has(id)) return;
+    setCancelling((prev) => new Set(prev).add(id));
+    try {
+      returnToComposer(sid, [await api.cancelQueued(sid, id)]);
+    } catch (err: any) {
+      // 404 without a message: this server was started before cancelling existed
+      const old = err?.message === 'HTTP 404';
+      showToast(old ? '서버를 다시 실행하면 취소할 수 있어요. 지금 실행 중인 서버에는 아직 없는 기능이에요.'
+        : err instanceof TypeError ? '서버에 연결하지 못해 취소하지 못했어요. 연결되면 다시 눌러 주세요.'
+        : err?.message || '취소하지 못했습니다.', old ? 'error' : 'info');
+    } finally {
+      setCancelling((prev) => new Set([...prev].filter((x) => x !== id)));
+      if (!runtimeConnected) void refreshRuntime(sid).catch(() => {});
     }
   };
 
@@ -1992,7 +2169,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           showToast('자동 압축 기준은 0(끄기) 또는 1만~1,000만 토큰이에요. 예: /compact 700000, /compact 70만, /compact off', 'error');
           return;
         }
-        if (await setCompactThreshold(threshold) && overrideText === undefined) setInput('');
+        if (await setCompactThreshold(threshold) && overrideText === undefined) clearSent(draftKey, text, []);
         return;
       }
       if (overrideText === undefined) setInput('');
@@ -2021,10 +2198,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           queuedId:opts?.queuedId, delivery:now?'now':'next',
           attachments: !opts?.queuedId && activeAttachments.length ? activeAttachments : undefined,
         });
-        if (!opts?.queuedId) {
-          if (overrideText === undefined) setInput(prev => prev.trim() === text ? '' : prev);
-          if (!opts?.attachmentsOverride) setAttachments(prev=>prev.filter(a=>!activeAttachments.some(v=>v.id===a.id)));
-        }
+        if (!opts?.queuedId) clearSent(sid, overrideText === undefined ? text : null, opts?.attachmentsOverride ? [] : activeAttachments);
         // Pending messages and delivered directives appear inline. A bottom
         // toast here would intercept a second press of Queue, Send now or Stop.
       } catch(err:any) {
@@ -2045,7 +2219,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       steeringBusy.current = true;
       try {
         await api.runtimeSteer(activeSession.id, livePersistent.id, text);
-        if (overrideText === undefined) setInput(prev => prev.trim() === text ? '' : prev);
+        if (overrideText === undefined) clearSent(activeSession.id, text, []);
         showToast('현재 작업에 전달했습니다. 다음 실행 전에 반영합니다.', 'success');
       } catch (err: any) {
         setStreamError(err.message || '지시를 전달하지 못했습니다.');
@@ -2095,6 +2269,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         updatedAt: new Date().toISOString(),
       };
       setSessions((prev) => [targetSession!, ...prev]);
+      carryDraft();
       setActiveSessionId(targetSession.id);
       setDraftWebSearch(undefined);
       setDraftPersistent(false);
@@ -2670,8 +2845,10 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         }).catch((err)=>showToast(friendlyErrorText(err.message)||'대화를 저장하지 못했습니다.','error'));
       refreshBudget();
 
-      if (!runFailed && !runAborted && !runUnverified && (!finalOutcome || finalOutcome === 'completed')
-          && !latestPlan?.readyForApproval && !planHasUnfinished(latestPlan)
+      // A finished reply can coexist with an earlier unfinished checklist.
+      // Only infer the turn's outcome from that checklist on older servers.
+      if (!runFailed && !runAborted && !runUnverified
+          && (finalOutcome === 'completed' || (!finalOutcome && !latestPlan?.readyForApproval && !planHasUnfinished(latestPlan)))
           && !latestTools.some((t) => t.status === 'rejected') && (latestContent || latestTools.length > 0)) {
         onNotifyComplete?.(
           mode === 'agent' ? (runVerified ? 'Venice Agent 검증 완료' : 'Venice Agent 응답 완료') : 'Venice 응답 완료',
@@ -2955,7 +3132,9 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const handleRuntimeStop = async (id: string) => {
     try {
       const r = await api.runtimeStop(id);
-      showToast(r.stopped ? '서버에 중지를 요청했습니다.' : r.clearedQueue ? `대기열 ${r.clearedQueue}건을 비웠습니다.` : '이미 종료된 작업입니다.', 'info');
+      returnToComposer(id, r.returned);
+      // The text back in the input box says it (a note at the bottom would cover the send button)
+      if (!r.returned?.length) showToast(r.stopped ? '서버에 중지를 요청했습니다.' : r.clearedQueue ? `대기열 ${r.clearedQueue}건을 비웠습니다.` : '이미 종료된 작업입니다.', 'info');
       window.setTimeout(()=>void refreshRuntime(id).catch(()=>{}),350);
     } catch (err: any) {
       showToast(`중지 실패: ${err.message}`, 'error');
@@ -2973,7 +3152,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     try {
       // Always retry the exact same run ID. A newer message may already be running.
       const result = await request.catch(()=>api.abortRun(runId,sessionId));
-      showToast(result.aborted ? '중지 요청을 처리했습니다.' : '해당 실행이 서버에 없어 상태를 다시 확인합니다.', 'info');
+      returnToComposer(sessionId, result.returned);
+      if (!result.returned?.length) showToast(result.aborted ? '중지 요청을 처리했습니다.' : '해당 실행이 서버에 없어 상태를 다시 확인합니다.', 'info');
     } catch {
       showToast('화면의 응답 대기를 종료했습니다. 서버 중지는 확인되지 않았습니다. 연결 후 실행 상태를 확인하세요.', 'error');
     } finally {
@@ -4376,6 +4556,114 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     }),
   };
 
+  // Temperature, length and Venice parameters: beside the panel buttons on a phone, among the unfolded settings on a desktop.
+  // 버튼 아래 가장자리에서 펼쳐짐 (머리줄이 화면 맨 위라 가운데 펼침은 위로 넘침)
+  const paramsPopover = (
+    <GlassPopover open={showParams} onOpenChange={(o) => setShowParams(o)} from="top">
+      <GlassPopoverTrigger
+        aria-label="고급 파라미터 / 시스템 프롬프트"
+        title="고급 파라미터 / 시스템 프롬프트"
+        className={isDesktop ? '!h-8 !px-3.5 !text-xs' : '!h-8 !w-8 !px-0'}
+      >
+        <SlidersHorizontal />
+        {isDesktop && '파라미터'}
+      </GlassPopoverTrigger>
+      {/* 스크롤 틀을 두지 않음: 슬라이더·스위치의 렌즈가 제 칸 밖으로 부풀어 오를 때 잘리지 않게 */}
+      <GlassPopoverContent over="edge" side="bottom" align={isDesktop ? 'center' : 'end'} className="w-80">
+        <div className="flex items-center justify-between gap-2">
+          <GlassPopoverTitle className="!text-sm">Model &amp; Venice Parameters</GlassPopoverTitle>
+          <GlassPopoverClose aria-label="닫기" className="!h-8 !w-8 !px-0">
+            <X />
+          </GlassPopoverClose>
+        </div>
+        {/* 소수 눈금이라 슬라이더 자체 값 표시(반올림 정수) 대신 오른쪽 위에 실제 값 */}
+        <div className="relative px-1 [&_label]:!text-slate-200">
+          <RangeSlider
+            label="Temperature"
+            size="sm"
+            theme="dark"
+            showValue={false}
+            min={0}
+            max={1.5}
+            step={0.05}
+            value={temperature}
+            onChange={(v) => setTemperature(Math.round(v * 100) / 100)}
+            color="#6366f1"
+          />
+          <span className="pointer-events-none absolute right-2 top-0 text-[13px] font-mono text-indigo-300 tabular-nums">
+            {temperature}
+          </span>
+        </div>
+        <div className="space-y-1.5">
+          <label className="block px-1 text-[11px] text-slate-400" htmlFor="venice-max-tokens">
+            Max Completion Tokens (0 = auto)
+          </label>
+          <GlassInput
+            id="venice-max-tokens"
+            size="sm"
+            type="number"
+            min={0}
+            max={65536}
+            value={String(maxTokens)}
+            onValueChange={(v: string) => setMaxTokens(Number(v))}
+            clearable={false}
+            className="w-full"
+            inputClassName="font-mono"
+          />
+        </div>
+        {/* 켜고 끄는 설정 → Switch (이름은 왼쪽 끝, 스위치는 오른쪽 끝) */}
+        <div className="flex flex-col gap-2.5 px-1 [&>div]:!flex [&>div]:w-full [&>div]:justify-between [&_label>span]:!text-slate-200">
+          <Switch
+            label="Web Search Citations"
+            labelSide="left"
+            size="sm"
+            theme="dark"
+            color="#6366f1"
+            checked={webCitations}
+            onChange={setWebCitations}
+          />
+          <Switch
+            label="Scrape URLs in Prompt"
+            labelSide="left"
+            size="sm"
+            theme="dark"
+            color="#6366f1"
+            checked={webScraping}
+            onChange={setWebScraping}
+          />
+        </div>
+        <div>
+          <div className="flex items-center justify-between px-1">
+            <label className="text-[11px] text-slate-400" htmlFor="venice-param-system-prompt">
+              System Prompt ({activePromptLabel})
+            </label>
+            <button
+              type="button"
+              onClick={() => {
+                setShowParams(false);
+                setPromptModalOpen(true);
+              }}
+              className="text-[11px] text-indigo-300 hover:underline cursor-pointer"
+            >
+              프리셋/편집기 열기 →
+            </button>
+          </div>
+          <textarea
+            id="venice-param-system-prompt"
+            rows={3}
+            value={systemPrompt}
+            onChange={(e) => {
+              setSystemPrompt(e.target.value);
+              setActivePromptId('custom-edited');
+            }}
+            placeholder="추가 지침을 입력하세요..."
+            className="w-full mt-1 px-3 py-2 rounded-2xl bg-[#23252e]/45 border border-white/10 focus:border-[#3291FF]/60 text-xs font-mono text-slate-200 placeholder:text-slate-500 outline-none resize-none"
+          />
+        </div>
+      </GlassPopoverContent>
+    </GlassPopover>
+  );
+
   return (
     <div
       className="flex h-full w-full overflow-hidden relative"
@@ -4417,7 +4705,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
             onClick={() => setLeftOpen(false)}
           />
           {/* Below md the phone tab bar (App.tsx, bottom 54 px + safe area) sits above this drawer's layer: keep its last button clear of it */}
-          <aside className="fixed inset-y-0 left-0 z-40 w-[85vw] max-w-[300px] lg:static lg:z-auto lg:w-[272px] shrink-0 bg-[#0d0f16] border-r border-white/[0.07] flex flex-col h-full shadow-2xl lg:shadow-none max-md:pb-[calc(4rem+env(safe-area-inset-bottom,0px))]">
+          <aside className="floating-panel fixed inset-y-0 left-0 z-40 w-[85vw] max-w-[300px] lg:static lg:z-auto lg:w-[272px] shrink-0 bg-[#0d0f16] border-r border-white/[0.07] flex flex-col h-full shadow-2xl lg:shadow-none max-md:pb-[calc(4rem+env(safe-area-inset-bottom,0px))]">
             <div className="p-2.5 border-b border-white/[0.07] flex items-center gap-2">
               {mode === 'agent' ? (
                 <StudioTabs
@@ -4442,6 +4730,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
                   }}
                   iconPosition="start"
                   icon={<Plus className="text-indigo-300" />}
+                  title="새 대화 시작 (Ctrl+Shift+O)"
                   className={`${GLASS_QUIET} !text-xs flex-1`}
                 >
                   새 대화 시작
@@ -4614,6 +4903,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
                     }}
                     iconPosition="start"
                     icon={<Plus className="text-indigo-300" />}
+                    title="새 에이전트 세션 (Ctrl+Shift+O)"
                     className={`${GLASS_QUIET} !text-xs w-full`}
                   >
                     새 에이전트 세션
@@ -4649,6 +4939,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
                     }}
                     iconPosition="start"
                     icon={<Plus className="text-indigo-300" />}
+                    title="새 에이전트 세션 (Ctrl+Shift+O)"
                     className={`${GLASS_QUIET} !text-xs w-full !mb-2`}
                   >
                     새 에이전트 세션
@@ -4660,7 +4951,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
                     size="sm"
                     value={sessionSearch}
                     onValueChange={(v: string) => setSessionSearch(v)}
-                    placeholder="세션 제목 · 내용 검색..."
+                    placeholder={isDesktop ? '세션 검색 (Ctrl+K)' : '세션 제목 · 내용 검색...'}
                     aria-label="세션 검색"
                     clearLabel="지우기"
                     start={<Search className="text-slate-500" />}
@@ -4672,8 +4963,11 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
                     {sessionSearch.trim() ? '검색 결과가 없습니다.' : '저장된 대화가 없습니다.'}
                   </div>
                 ) : (
-                  sessionTreeRows.map(({ session: s, level, childCount, collapsed }) => {
+                  sessionTreeRows.map(({ session: s, level, childCount, collapsed }, row) => {
                     const rv = runtime[s.id];
+                    const period = level === 0 && !sessionSearch.trim() ? periodOf(s.updatedAt) : null;
+                    const above = period ? sessionTreeRows.slice(0, row).reverse().find((r) => r.level === 0) : undefined;
+                    const startsPeriod = period !== null && (!above || periodOf(above.session.updatedAt) !== period);
                     const isChild = level > 0;
                     // The run result as text: always for child sessions / agents and running work, and for a
                     // top-level session whenever its last run did not simply complete (검증 보류, 실패 …)
@@ -4684,8 +4978,11 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
                           (resultKey && resultKey !== 'completed' && resultKey !== 'verified' && resultKey !== 'ended'))
                     );
                     return (
+                    <React.Fragment key={s.id}>
+                    {startsPeriod && (
+                      <h3 className={`px-2.5 pb-1 text-[11px] font-semibold text-slate-400 ${row === 0 ? 'pt-1' : 'pt-3'}`}>{period}</h3>
+                    )}
                     <div
-                      key={s.id}
                       onClick={() => {
                         if (s.id === activeSessionId) refetchSession(s.id);
                         setActiveSessionId(s.id);
@@ -4729,7 +5026,7 @@ UUID: ${s.id}`}
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 min-w-0">
                           <KindIcon session={s} />
-                          <span className="text-xs font-medium truncate">{s.title}</span>
+                          <span className="text-[13px] font-medium truncate">{s.title}</span>
                           {rv && rv.unreadReports > 0 && (
                             <span className="shrink-0 px-1 rounded bg-amber-500/20 text-[9.5px] text-amber-200 tabular-nums" title="읽지 않은 자식 보고">
                               {rv.unreadReports}
@@ -4739,7 +5036,10 @@ UUID: ${s.id}`}
                         </div>
                         <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
                           {showResult && <RuntimeOutcomeBadge view={rv} plan={s.plan} />}
-                          <span className="text-[10px] font-mono text-slate-500 truncate">
+                          <time dateTime={s.updatedAt} title={fullTime(s.updatedAt)} className="shrink-0 text-[11px] text-slate-400">
+                            {shortTime(s.updatedAt)}
+                          </time>
+                          <span className="text-[11px] font-mono text-slate-500 truncate">
                             {isChild || s.kind === 'agent' ? `${shortId(s.id)} · ${s.model}` : s.model}
                             {childCount > 0 ? ` · 자식 ${childCount}` : ''}
                           </span>
@@ -4768,7 +5068,7 @@ UUID: ${s.id}`}
                             e.stopPropagation();
                             handleSessionContextMenu(e, s);
                           }}
-                          className="opacity-100 md:opacity-0 md:group-hover:opacity-100 inline-flex items-center justify-center min-w-6 min-h-6 p-1 rounded-lg hover:bg-[#33353d]/45 text-slate-400 hover:text-white cursor-pointer"
+                          className={`${ROW_ACTION} hover:bg-[#33353d]/45 text-slate-400 hover:text-white cursor-pointer`}
                         >
                           <MoreVertical aria-hidden className="w-3 h-3" />
                         </button>
@@ -4777,12 +5077,13 @@ UUID: ${s.id}`}
                           title="삭제"
                           aria-label={`${s.title} 삭제`}
                           onClick={(e) => handleDeleteSession(s, e)}
-                          className="opacity-100 md:opacity-0 md:group-hover:opacity-100 inline-flex items-center justify-center min-w-6 min-h-6 p-1 rounded-lg hover:bg-rose-500/20 text-slate-500 hover:text-rose-300 cursor-pointer"
+                          className={`${ROW_ACTION} hover:bg-rose-500/20 text-slate-500 hover:text-rose-300 cursor-pointer`}
                         >
                           <Trash2 aria-hidden className="w-3 h-3" />
                         </button>
                       </div>
                     </div>
+                    </React.Fragment>
                     );
                   })
                 )}
@@ -4795,7 +5096,11 @@ UUID: ${s.id}`}
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0 min-h-0 h-full bg-[#0a0b0f]">
         {/* Top Header (Compact 2-row swipeable on mobile, single fluid wrap on desktop) */}
-        <header className="px-2.5 sm:px-4 py-2 border-b border-white/[0.07] bg-[#0d1018]/90 backdrop-blur-md flex flex-col lg:flex-row lg:items-center lg:flex-wrap gap-2 z-20 shrink-0">
+        <header className="@container tap-area px-2.5 sm:px-4 py-2 border-b border-white/[0.07] bg-[#0d1018]/90 backdrop-blur-md z-20 shrink-0">
+          {/* Desktop: one row, or two when the window is small (rowFit.ts); unfolding adds the rest below a line */}
+          <div ref={headerRowRef} className="flex flex-col lg:flex-row lg:items-center gap-2 lg:gap-y-1 lg:flex-wrap">
+          {isDesktop && headerFit.rows === 2 && <div data-aside aria-hidden className="order-2 basis-full" />}
+          {isDesktop && headerMore && <div data-aside aria-hidden className="order-11 basis-full border-t border-white/[0.08]" />}
           {/* Primary Bar: Sidebar toggle + ModelPicker + Right Action Icons */}
           <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 w-full lg:w-auto lg:contents">
             <GlassButton
@@ -4804,7 +5109,7 @@ UUID: ${s.id}`}
               onClick={() => setLeftOpen((v) => !v)}
               aria-label="사이드바 토글"
               aria-pressed={leftOpen}
-              title="사이드바 토글"
+              title="사이드바 열기/닫기 (Ctrl+\)"
               icon={<PanelLeft />}
               className={`${GLASS_QUIET} ${GLASS_ICON_SM}`}
             />
@@ -4813,112 +5118,36 @@ UUID: ${s.id}`}
 
             {/* Action buttons positioned at top-right on mobile AND right end on desktop:
                 파라미터 = 그 자리에서 펼쳐지는 유리 팝오버, 오른쪽 서랍 토글 = 유리 하나를 나눠 쓰는 버튼 묶음 (열린 패널은 몸 안의 옅은 알약) */}
-            <div className="ml-auto flex items-center gap-2 relative shrink-0 lg:order-last">
-              {/* Params Popover: 버튼 아래 가장자리에서 펼쳐짐 (머리줄이 화면 맨 위라 가운데 펼침은 위로 넘침) */}
-              <GlassPopover open={showParams} onOpenChange={(o) => setShowParams(o)} from="top">
-                <GlassPopoverTrigger
-                  aria-label="고급 파라미터 / 시스템 프롬프트"
-                  title="고급 파라미터 / 시스템 프롬프트"
-                  className="!h-8 !w-8 !px-0"
-                >
-                  <SlidersHorizontal />
-                </GlassPopoverTrigger>
-                {/* 스크롤 틀을 두지 않음: 슬라이더·스위치의 렌즈가 제 칸 밖으로 부풀어 오를 때 잘리지 않게 */}
-                <GlassPopoverContent over="edge" side="bottom" align="end" className="w-80">
-                  <div className="flex items-center justify-between gap-2">
-                    <GlassPopoverTitle className="!text-sm">Model &amp; Venice Parameters</GlassPopoverTitle>
-                    <GlassPopoverClose aria-label="닫기" className="!h-8 !w-8 !px-0">
-                      <X />
-                    </GlassPopoverClose>
-                  </div>
-                  {/* 소수 눈금이라 슬라이더 자체 값 표시(반올림 정수) 대신 오른쪽 위에 실제 값 */}
-                  <div className="relative px-1 [&_label]:!text-slate-200">
-                    <RangeSlider
-                      label="Temperature"
-                      size="sm"
-                      theme="dark"
-                      showValue={false}
-                      min={0}
-                      max={1.5}
-                      step={0.05}
-                      value={temperature}
-                      onChange={(v) => setTemperature(Math.round(v * 100) / 100)}
-                      color="#6366f1"
-                    />
-                    <span className="pointer-events-none absolute right-2 top-0 text-[13px] font-mono text-indigo-300 tabular-nums">
-                      {temperature}
-                    </span>
-                  </div>
-                  <div className="space-y-1.5">
-                    <label className="block px-1 text-[11px] text-slate-400" htmlFor="venice-max-tokens">
-                      Max Completion Tokens (0 = auto)
-                    </label>
-                    <GlassInput
-                      id="venice-max-tokens"
-                      size="sm"
-                      type="number"
-                      min={0}
-                      max={65536}
-                      value={String(maxTokens)}
-                      onValueChange={(v: string) => setMaxTokens(Number(v))}
-                      clearable={false}
-                      className="w-full"
-                      inputClassName="font-mono"
-                    />
-                  </div>
-                  {/* 켜고 끄는 설정 → Switch (이름은 왼쪽 끝, 스위치는 오른쪽 끝) */}
-                  <div className="flex flex-col gap-2.5 px-1 [&>div]:!flex [&>div]:w-full [&>div]:justify-between [&_label>span]:!text-slate-200">
-                    <Switch
-                      label="Web Search Citations"
-                      labelSide="left"
-                      size="sm"
-                      theme="dark"
-                      color="#6366f1"
-                      checked={webCitations}
-                      onChange={setWebCitations}
-                    />
-                    <Switch
-                      label="Scrape URLs in Prompt"
-                      labelSide="left"
-                      size="sm"
-                      theme="dark"
-                      color="#6366f1"
-                      checked={webScraping}
-                      onChange={setWebScraping}
-                    />
-                  </div>
-                  <div>
-                    <div className="flex items-center justify-between px-1">
-                      <label className="text-[11px] text-slate-400" htmlFor="venice-param-system-prompt">
-                        System Prompt ({activePromptLabel})
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setShowParams(false);
-                          setPromptModalOpen(true);
-                        }}
-                        className="text-[11px] text-indigo-300 hover:underline cursor-pointer"
-                      >
-                        프리셋/편집기 열기 →
-                      </button>
-                    </div>
-                    <textarea
-                      id="venice-param-system-prompt"
-                      rows={3}
-                      value={systemPrompt}
-                      onChange={(e) => {
-                        setSystemPrompt(e.target.value);
-                        setActivePromptId('custom-edited');
-                      }}
-                      placeholder="추가 지침을 입력하세요..."
-                      className="w-full mt-1 px-3 py-2 rounded-2xl bg-[#23252e]/45 border border-white/10 focus:border-[#3291FF]/60 text-xs font-mono text-slate-200 placeholder:text-slate-500 outline-none resize-none"
-                    />
-                  </div>
-                </GlassPopoverContent>
-              </GlassPopover>
+            <div className={`ml-auto flex items-center gap-2 relative shrink-0 ${headerFit.rows === 2 ? 'lg:order-1' : 'lg:order-10'}`}>
+              <GlassButton
+                size="sm"
+                material="tinted"
+                onClick={toggleHeaderMore}
+                aria-expanded={headerMore}
+                aria-label={`대화 설정 ${headerMore ? '접기' : '펼치기'}${headerFlags.length ? ` (켜짐: ${headerFlags.map((f) => f.label).join(', ')})` : ''}`}
+                title="대화 설정: 모델 라우팅, 프롬프트, 사진, 웹 검색, 추론 강도, 백그라운드, 사용량"
+                iconPosition="start"
+                icon={<MoreHorizontal />}
+                className={`${headerMore ? GLASS_ON.indigo : GLASS_QUIET} max-lg:w-8 max-lg:!px-0 !text-xs`}
+              >
+                {/* What is set, readable without unfolding (desktop) */}
+                <span className="hidden lg:inline-flex items-center gap-2 font-medium">
+                  <span data-name className={!headerMore && headerNamed ? 'hidden' : ''}>{headerMore ? '접기' : '설정'}</span>
+                  {/* Only what has no control of its own in the row */}
+                  {headerFlags.map((f) => <span key={f.key} data-label="flag" data-of={f.key} className={`${!headerMore && headerNamed && flagsOut.includes(f) ? '' : 'hidden'} ${f.text}`}>{f.key === 'running' ? '실행 중' : f.label}</span>)}
+                  {headerSummary.map((x) => <span key={x.key} data-label="plain" data-of={x.key} className={!headerMore && headerNamed && summaryOut.includes(x) ? '' : 'hidden'}>{x.label}</span>)}
+                  {headerCost && <span data-label="always" className={`${!headerMore && headerNamed ? '' : 'hidden'} font-mono text-emerald-300`}>{headerCost}</span>}
+                </span>
+              </GlassButton>
+              {flagsOut.length > 0 && !headerMore && !headerNamed && (
+                <span aria-hidden data-aside className="absolute left-6 -top-0.5 z-10 flex gap-0.5 pointer-events-none">
+                  {flagsOut.map((f) => <span key={f.label} className={`w-2 h-2 rounded-full ring-2 ring-[#0d1018] ${f.dot}`} />)}
+                </span>
+              )}
+              {!isDesktop && paramsPopover}
 
-              <GlassButtonGroup size="sm" aria-label="오른쪽 패널" className={GLASS_QUIET}>
+              {/* Beside an open panel its own tabs do this job: hidden when the row gets narrow */}
+              <GlassButtonGroup size="sm" aria-label="오른쪽 패널" className={`${GLASS_QUIET} ${rightOpen ? 'lg:!hidden lg:@min-[860px]:!inline-flex' : ''}`}>
                 <GlassButtonGroupItem
                   onClick={() => {
                     setRightTab('canvas');
@@ -4944,7 +5173,7 @@ UUID: ${s.id}`}
                       aria-label="하이브리드 라이브 브라우저 제어"
                       aria-pressed={rightOpen && rightTab === 'browser'}
                       title="하이브리드 라이브 브라우저 제어 (내장 / CDP)"
-                      className={`!px-0 ${rightOpen && rightTab === 'browser' ? GROUP_ITEM_ON.sky : ''}`}
+                      className={`!px-0 max-sm:!hidden ${rightOpen && rightTab === 'browser' ? GROUP_ITEM_ON.sky : ''}`}
                     >
                       <Globe />
                     </GlassButtonGroupItem>
@@ -5014,13 +5243,18 @@ UUID: ${s.id}`}
             </div>
           </div>
 
-          {/* Secondary Strip: Horizontally swipeable on mobile, inline on desktop */}
-          {/* 줄의 컨트롤: 유리 버튼 sm(32px) · 하나만 고르는 모드는 StudioTabs sm · 값 고르기는 유리 버튼 묶음에서 자라는 GlassMenu.
-              폰에선 옆으로 밀어 보는 띠라 위아래로 조금 띄워 유리 그림자가 띠 끝에서 잘리지 않게 */}
-          <div className="flex items-center gap-2 overflow-x-auto no-scrollbar w-full lg:w-auto lg:contents py-1 lg:py-0">
+          {/* Second row. Below lg it shows the folder and permission mode (chat: web and thinking); "대화 설정" unfolds the rest,
+              which wraps instead of running off the side. With the keyboard open or a low window only the unfolded row shows. */}
+          {/* 줄의 컨트롤: 유리 버튼 sm(32px) · 하나만 고르는 모드는 StudioTabs sm · 값 고르기는 유리 버튼 묶음에서 자라는 GlassMenu. */}
+          <div
+            className={`items-center gap-2 w-full lg:w-auto lg:contents py-1 lg:py-0 ${
+              headerMore ? `flex flex-wrap gap-y-3 pb-2 overflow-y-auto ${cramped ? 'max-h-[30dvh]' : 'max-h-[45dvh]'}` : cramped ? 'hidden' : 'flex min-w-0'
+            }`}
+          >
             {/* Agent Mode Controls */}
             {mode === 'agent' && (
               <>
+                <div data-basic className="contents lg:flex lg:items-center lg:gap-2 lg:min-w-0 lg:order-3">
                 <GlassButton
                   size="sm"
                   material="tinted"
@@ -5029,7 +5263,7 @@ UUID: ${s.id}`}
                   title={`작업 폴더: ${workspacePath}`}
                   iconPosition="start"
                   icon={<FolderOpen className="text-amber-400" />}
-                  className={`${GLASS_QUIET} !text-xs font-mono max-w-[200px] sm:max-w-[250px]`}
+                  className={`${GLASS_QUIET} !text-xs font-mono !shrink min-w-0 max-w-[200px]`}
                 >
                   <span className="truncate min-w-0">{wsBasename(workspacePath)}</span>
                 </GlassButton>
@@ -5060,8 +5294,8 @@ UUID: ${s.id}`}
                       icon: <Icon />,
                       label: (
                         <>
-                          <span className="sm:hidden">{pm.label}</span>
-                          <span className="hidden sm:inline">{pm.fullLabel}</span>
+                          <span data-short className={headerFit.keys.includes('names') ? 'hidden' : ''}>{pm.label}</span>
+                          <span data-fit="names" className={headerFit.keys.includes('names') ? '' : 'hidden'}>{pm.fullLabel}</span>
                         </>
                       ),
                     };
@@ -5071,18 +5305,18 @@ UUID: ${s.id}`}
                   }
                   className="shrink-0"
                 />
+                </div>
+                <div data-fit="plan" className={fitClass('plan', 'order-4')}>
                 <GlassButton
                   size="sm"
                   material="tinted"
                   onClick={() => {
-                    setPlanMode((v) => {
-                      const next = !v;
-                      showToast(
-                        next ? 'Plan 모드 활성화 — 파일 수정 없이 분석 및 계획 수립만 수행합니다.' : '일반 실행 모드로 전환했습니다.',
-                        'info'
-                      );
-                      return next;
-                    });
+                    const next = !planMode;
+                    setPlanMode(next);
+                    showToast(
+                      next ? 'Plan 모드 활성화 — 파일 수정 없이 분석 및 계획 수립만 수행합니다.' : '일반 실행 모드로 전환했습니다.',
+                      'info'
+                    );
                   }}
                   aria-pressed={planMode}
                   title="Plan 모드 (/plan): 먼저 읽기 전용으로 코드베이스 분석 후 계획 승인 게이트 실행"
@@ -5092,6 +5326,8 @@ UUID: ${s.id}`}
                 >
                   {planMode ? 'Plan Only' : 'Plan'}
                 </GlassButton>
+                </div>
+                <div data-fit="persistent" className={fitClass('persistent', 'order-4')}>
                 <GlassButton
                   size="sm"
                   material="tinted"
@@ -5109,9 +5345,11 @@ UUID: ${s.id}`}
                 >
                   Persistent{persistentMode ? ' · ON' : ''}
                 </GlassButton>
+                </div>
               </>
             )}
 
+            <div data-fit="router" className={fitClass('router', 'order-6')}>
             {/* Smart Model Router Pill */}
             <GlassButton
               size="sm"
@@ -5130,6 +5368,8 @@ UUID: ${s.id}`}
             >
               {smartRouter ? 'Auto Route' : 'Manual'}
             </GlassButton>
+            </div>
+            <div data-fit="prompt" className={fitClass('prompt', 'order-5')}>
 
             {/* System Prompt Preset Pill */}
             <GlassButton
@@ -5152,7 +5392,8 @@ UUID: ${s.id}`}
                 <span className="font-mono text-[10px] opacity-75">~{activePromptTokens}t</span>
               )}
             </GlassButton>
-
+            </div>
+            <div data-fit="uncensored" className={fitClass('uncensored', 'order-6')}>
             {/* Uncensored / Web Search / Reasoning / Character controls */}
             <GlassButton
               size="sm"
@@ -5166,6 +5407,8 @@ UUID: ${s.id}`}
             >
               {uncensoredDirect ? 'Direct Uncensored' : 'Venice Prompt'}
             </GlassButton>
+            </div>
+            <div data-fit="photos" className={fitClass('photos', 'order-6')}>
 
             <GlassButton
               size="sm" material="tinted" iconPosition="start" icon={<ImageIcon />}
@@ -5180,6 +5423,10 @@ UUID: ${s.id}`}
               {effectivePhotoMode === 'off' ? '사진 끔' : effectivePhotoMode === 'local' ? '대화 사진' : '사진 자동'}
             </GlassButton>
 
+            </div>
+
+            {/* A chat always shows web and thinking; an agent header shows them when there is room */}
+            <div data-fit={mode === 'agent' ? 'web' : undefined} data-basic={mode === 'agent' ? undefined : ''} className={mode === 'agent' ? fitClass('web', 'order-3') : HEADER_CHAT}>
             {/* 웹 검색 off / auto / on: 셋 중 하나 → StudioTabs (예전: 누를 때마다 돌아가는 버튼) */}
             {modelCaps.supportsWebSearch && (
               <div
@@ -5205,6 +5452,8 @@ UUID: ${s.id}`}
               </div>
             )}
 
+            </div>
+            <div data-fit={mode === 'agent' ? 'think' : undefined} data-basic={mode === 'agent' ? undefined : ''} className={mode === 'agent' ? fitClass('think', 'order-3') : HEADER_CHAT}>
             {/* 추론 강도: 고르는 값 → 유리 버튼 묶음이 자라 메뉴가 되는 GlassMenu (라디오) */}
             {modelCaps.supportsReasoningEffort && modelCaps.reasoningEffortOptions && (
               <GlassMenu>
@@ -5231,6 +5480,9 @@ UUID: ${s.id}`}
               </GlassMenu>
             )}
 
+            </div>
+
+            <div data-fit={mode === 'chat' ? 'character' : undefined} data-aside={mode === 'chat' ? undefined : ''} className={mode === 'chat' ? fitClass('character', 'order-4') : 'hidden'}>
             {/* Venice 캐릭터: 같은 방식의 GlassMenu (목록이 길면 메뉴 안에서 스크롤) */}
             {mode === 'chat' && characters.length > 0 && (
               <GlassMenu>
@@ -5265,6 +5517,9 @@ UUID: ${s.id}`}
               </GlassMenu>
             )}
 
+            </div>
+            {isDesktop && <div data-aside className={headerRest}>{paramsPopover}</div>}
+            <div data-aside className={headerRest}>
             {/* 작업 백그라운드: command tasks (bg_start, dev-server panel), listed and stopped here */}
             {mode === 'agent' && (
               <CommandTasksButton
@@ -5274,6 +5529,8 @@ UUID: ${s.id}`}
               />
             )}
 
+            </div>
+            <div data-aside className={headerRest}>
             {/* 세션 백그라운드: background sessions / agents (runtime) */}
             {mode === 'agent' && (
               <BackgroundTasksButton
@@ -5291,6 +5548,8 @@ UUID: ${s.id}`}
               />
             )}
 
+            </div>
+            <div data-aside className={headerRest}>
             {/* Session Token & Estimated Cost Meter */}
             {sessionMetrics.totalTokens > 0 && (
               <GlassButton
@@ -5424,6 +5683,8 @@ UUID: ${s.id}`}
                 )}
               </GlassButton>
             )}
+            </div>
+          </div>
           </div>
         </header>
 
@@ -5503,6 +5764,25 @@ UUID: ${s.id}`}
         {/* Chat / Agent Timeline */}
         <SessionNameContext.Provider value={(id) => sessions.find((x) => x.id === id)?.title || runtime[id]?.name}>
         <SessionStatusContext.Provider value={(id) => runtime[id]}>
+        <div className="relative flex-1 min-h-0 flex flex-col">
+        {farFromEnd && (
+          <button
+            type="button"
+            onClick={() => {
+              // A long way is a jump, a short one glides
+              const pane = timelineRef.current;
+              const far = !!pane && pane.scrollHeight - pane.scrollTop - pane.clientHeight > pane.clientHeight * 1.5;
+              stickToBottomRef.current = true;
+              setFarFromEnd(false);
+              scrollTimelineToBottom(!far);
+            }}
+            title="맨 아래로"
+            aria-label="맨 아래로"
+            className="tap absolute bottom-3 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-white/15 bg-[#2a2f45] text-xs font-medium text-slate-100 shadow-lg shadow-black/50 hover:bg-[#363c57] cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5" /> {streamingHere ? '답변 작성 중 · 맨 아래로' : '맨 아래로'}
+          </button>
+        )}
         <div
           ref={timelineRef}
           data-chat-transcript=""
@@ -5654,6 +5934,7 @@ UUID: ${s.id}`}
             <div aria-hidden />
           </div>
         </div>
+        </div>
         </SessionStatusContext.Provider>
         </SessionNameContext.Provider>
 
@@ -5686,31 +5967,35 @@ UUID: ${s.id}`}
               </div>
             )}
             {streamingHere && agentNotice && <div role="status" className="mb-2 text-xs text-sky-100">{agentNotice}</div>}
-            {pendingInputs.length>0 && (
-              <div className="mb-2 flex items-center gap-3 rounded-xl border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs text-sky-100">
-                <div className="min-w-0 flex-1" aria-live="polite">
-                  <div className="font-medium">{pendingInputs.some(d=>d.immediate)?'전달 중':'다음 모델 요청에 전달'} · {pendingInputs.length}건</div>
-                  <div className="mt-1 overflow-y-auto" style={{maxHeight:80}}>
-                    {pendingInputs.map(d=><div key={d.id} className="truncate text-slate-300">{d.origin==='user'?'': '세션 · '}{d.preview || '첨부 파일'}</div>)}
-                  </div>
-                </div>
-                <GlassButton size="sm" material="tinted" className="shrink-0 !text-xs bg-sky-600 text-white"
-                  disabled={pendingInputs.some(d=>d.immediate)}
-                  title="대기 중인 메시지를 순서대로 지금 전달합니다"
-                  onClick={()=>{void handleSend('',{delivery:'now',queuedId:pendingInputs[0].id})}}>{draftReady?'대기열만 지금 전달':'지금 전달하기'}</GlassButton>
-              </div>
+            {activeSession && pendingInputs.length > 0 && (
+              <WaitingMessages
+                items={pendingInputs}
+                hint="다음 모델 요청 때 전달"
+                onSendNow={() => void handleSend('', { delivery: 'now', queuedId: pendingInputs[0].id })}
+                sendNowLabel={draftReady ? '대기열만 지금 전달' : '지금 전달하기'}
+                onCancel={(id) => void cancelWaiting(activeSession.id, id)}
+                busy={cancelling}
+              />
+            )}
+            {activeSession && waitingTurns.length > 0 && (
+              <WaitingMessages
+                items={waitingTurns}
+                hint="앞선 작업이 끝나면 실행"
+                onCancel={(id) => void cancelWaiting(activeSession.id, id)}
+                busy={cancelling}
+              />
             )}
             {(persistentMode || livePersistent) && !planMode && (
               <PersistentControl key={activeSession?.id || 'draft'} live={livePersistent} limits={persistentLimits}
                 defaults={persistentDefaults} onSave={saveLimits} disabled={agentRunning} />
             )}
             {/* Live task plan, pinned between the last response and the input (agent mode) */}
-            {mode === 'agent' && activePlan && activeSession && (
+            {mode === 'agent' && activePlan && activeSession && !(cramped && planDone) && (
               <AgentPlanDock
                 plan={activePlan}
                 streaming={streamingHere || runtime[activeSession.id]?.status === 'running'}
-                collapsed={planCollapsed}
-                onToggleCollapsed={togglePlanCollapsed}
+                collapsed={planFolds ? planPeek !== planPeekKey : planCollapsed}
+                onToggleCollapsed={planFolds ? () => setPlanPeek((k) => (k === planPeekKey ? null : planPeekKey)) : togglePlanCollapsed}
                 onDismiss={() => setSessionPlan(activeSession.id, null, true)}
                 onApprove={
                   (planMode || activePlan.readyForApproval) && !planIsFinished(activePlan)
@@ -5968,20 +6253,24 @@ UUID: ${s.id}`}
                       applyComposerEdit(edit);
                       return;
                     }
-                    if (!e.shiftKey) {
+                    // Phone keyboards have no Shift+Enter: Enter is a new line there, the button sends
+                    if (!e.shiftKey && !touch) {
                       e.preventDefault();
                       handleSend();
                     }
                   }
                 }}
+                enterKeyHint={touchInput ? 'enter' : 'send'}
                 placeholder={
                   suggestionText ||
-                  (turnInput ? 'Enter로 다음 응답에 추가 · 지금 전달하기로 즉시 반영' : livePersistent ? '실행 중인 작업에 질문하거나 지시를 추가하세요…' : mode === 'agent'
-                    ? '에이전트에게 지시하세요... (@파일/@git-diff/@browser · /compact /review /init-agents)'
-                    : 'Venice AI에게 무엇이든 물어보세요... (@memory @vault · /compact /arena /voice)')
+                  (turnInput ? (touchInput ? '다음 응답에 추가할 내용…' : 'Enter로 다음 응답에 추가 · 지금 전달하기로 즉시 반영') : livePersistent ? '실행 중인 작업에 질문하거나 지시를 추가하세요…' : mode === 'agent'
+                    ? isDesktop ? '에이전트에게 지시하세요... (@파일/@git-diff/@browser · /compact /review /init-agents)' : '에이전트에게 지시하세요… (@ 파일, / 명령)'
+                    : !isDesktop ? '무엇이든 물어보세요… (@ 참조, / 명령)' : 'Venice AI에게 무엇이든 물어보세요... (@memory @vault · /compact /arena /voice)')
                 }
                 aria-description={suggestionText ? `추천 메시지: ${suggestionText}. ${isDesktop ? 'Tab' : '오른쪽 버튼'}으로 입력` : undefined}
-                className={`w-full px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-1.5 sm:pb-2 bg-transparent text-sm text-slate-100 outline-none resize-none max-h-44 ${
+                className={`w-full px-3.5 sm:px-4 pt-2.5 sm:pt-3 pb-1.5 sm:pb-2 bg-transparent text-base lg:text-sm text-slate-100 outline-none resize-none [field-sizing:content] ${
+                  cramped ? 'min-h-10 max-h-24' : 'min-h-[3.9rem] lg:min-h-[3.75rem] max-h-44'
+                } ${
                   suggestionText ? 'pr-14 placeholder:text-slate-400/70' : 'placeholder:text-slate-500'
                 }`}
               />
@@ -6016,7 +6305,7 @@ UUID: ${s.id}`}
 
               {/* Composer Toolbar */}
               {/* 작성창 도구 줄: 32px(sm) 유리 버튼 한 줄, 8px 간격. 켜진 토글은 그 색의 유리 */}
-              <div className="px-2.5 sm:px-3 pb-2.5 pt-1 flex items-center justify-between gap-2 flex-wrap">
+              <div className="@container tap-area px-2.5 sm:px-3 pb-2.5 pt-1 flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2 flex-wrap">
                   <input
                     ref={fileInputRef}
@@ -6107,7 +6396,7 @@ UUID: ${s.id}`}
                   )}
 
                   {/* Active Model Capability Strip */}
-                  <div className="hidden sm:flex items-center gap-1.5 ml-1 text-[10.5px] text-slate-500">
+                  <div className={`hidden ${cramped ? '' : '@min-[620px]:flex'} items-center gap-1.5 ml-1 text-[10.5px] text-slate-500`}>
                     <span className={modelCaps.supportsVision ? 'text-sky-400' : 'opacity-40'}>
                       <ImageIcon className="w-3 h-3 inline mr-0.5" />사진
                     </span>
@@ -6143,7 +6432,7 @@ UUID: ${s.id}`}
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end">
+                <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap justify-end lg:ml-auto">
                   <ContextUsageRing
                     breakdown={ctxEstimate}
                     fallback={ctxFallback}
@@ -6293,7 +6582,7 @@ UUID: ${s.id}`}
             onClick={() => setRightOpen(false)}
           />
           <aside
-            className={`fixed inset-0 sm:inset-y-0 sm:left-auto sm:right-0 z-40 lg:static lg:z-auto shrink-0 bg-[#0d0f16] border-l border-white/[0.07] flex flex-col h-full shadow-2xl lg:shadow-none max-md:pb-[calc(4rem+env(safe-area-inset-bottom,0px))] ${
+            className={`floating-panel fixed inset-0 sm:inset-y-0 sm:left-auto sm:right-0 z-40 lg:static lg:z-auto shrink-0 bg-[#0d0f16] border-l border-white/[0.07] flex flex-col h-full shadow-2xl lg:shadow-none max-md:pb-[calc(4rem+env(safe-area-inset-bottom,0px))] ${
               rightTab === 'browser' || rightTab === 'canvas'
                 ? 'sm:w-[500px] lg:w-[520px]'
                 : 'sm:w-[456px] lg:w-[456px]'
@@ -6720,13 +7009,13 @@ const MessageBubble = React.memo(function MessageBubble({
               <MarkdownRenderer content={displayMarkdown(msg.content)} referencesOnly />
             </div>
           )}
-          <div className="flex justify-end pt-0.5">
+          <div className="flex justify-end gap-3 pt-0.5">
             {msg.content && onOpenInCanvas && (
               <button
                 type="button"
                 onClick={() => onOpenInCanvas(msg.content, 'markdown', 'Response Canvas')}
-                className="inline-flex items-center gap-1 hover:text-indigo-300 cursor-pointer"
-                title="이 응답을 Canvas 분할 뷰에서 열기"
+                className="tap opacity-70 md:opacity-0 md:group-hover:opacity-100 inline-flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-indigo-300 cursor-pointer transition"
+                title="이 메시지를 Canvas 분할 뷰에서 열기"
               >
                 <Layers className="w-3 h-3" /> Canvas
               </button>
@@ -6734,7 +7023,7 @@ const MessageBubble = React.memo(function MessageBubble({
             <button
               type="button"
               onClick={(e) => onMessageContextMenu(e, msg)}
-              className="opacity-70 md:opacity-0 md:group-hover:opacity-100 inline-flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-slate-200 cursor-pointer transition"
+              className="tap opacity-70 md:opacity-0 md:group-hover:opacity-100 inline-flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-slate-200 cursor-pointer transition"
               title="메시지 액션 메뉴 (우클릭)"
             >
               <MoreVertical className="w-3 h-3" /> 메뉴
@@ -6984,7 +7273,7 @@ const MessageBubble = React.memo(function MessageBubble({
                   setCopied(true);
                   setTimeout(() => setCopied(false), 1200);
                 }}
-                className="inline-flex items-center gap-1 hover:text-slate-300 cursor-pointer"
+                className="tap inline-flex items-center gap-1 hover:text-slate-300 cursor-pointer"
               >
                 {copied ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
                 {copied ? 'Copied' : 'Copy'}
@@ -6994,7 +7283,7 @@ const MessageBubble = React.memo(function MessageBubble({
               <button
                 type="button"
                 onClick={() => onOpenInCanvas(msg.content, 'markdown', 'Response Canvas')}
-                className="inline-flex items-center gap-1 hover:text-indigo-300 cursor-pointer"
+                className="tap inline-flex items-center gap-1 hover:text-indigo-300 cursor-pointer"
                 title="이 응답을 Canvas 분할 뷰에서 열기"
               >
                 <Layers className="w-3 h-3" /> Canvas
@@ -7003,7 +7292,7 @@ const MessageBubble = React.memo(function MessageBubble({
             <button
               type="button"
               onClick={(e) => onMessageContextMenu(e, msg)}
-              className="inline-flex items-center gap-1 hover:text-slate-300 cursor-pointer"
+              className="tap inline-flex items-center gap-1 hover:text-slate-300 cursor-pointer"
               title="더 많은 액션 (우클릭)"
             >
               <MoreVertical className="w-3 h-3" /> 액션
@@ -7311,7 +7600,7 @@ const ToolCard: React.FC<{
                 </p>
               ) : (
                 <>
-                  <div className="flex flex-wrap items-center gap-2">
+                  <div className="tap-area flex flex-wrap items-center gap-2 gap-y-3">
                     {/* 승인 = 이 카드의 주 동작 (칠한 초록 유리), 거부 = 빨간 유리 */}
                     <GlassButton
                       size="sm"

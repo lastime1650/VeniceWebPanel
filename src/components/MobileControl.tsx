@@ -317,7 +317,7 @@ export const MobileControl: React.FC = () => {
         ))}
       </div>
       {msg && <p role="status" className="text-[12.5px] text-amber-200">{msg}</p>}
-      {st && !phone && <p className={`${PANEL} text-[13px] text-slate-300`}>연결된 폰이 없어요. 설정의 VeniceWeb Mobile Control에서 앱을 내려받아 폰에 설치하고 연결하세요.</p>}
+      {st && !phone && <p className={`${PANEL} text-[13px] text-slate-300`}>연결된 폰이 없어요. 설정의 휴대폰에서 앱을 내려받아 폰에 설치하고 연결하세요.</p>}
       {phone && !phone.online && <p className={`${PANEL} text-[13px] text-amber-200`}>{phone.name}이(가) 연결돼 있지 않아요. 폰에서 앱의 연결 상태와 VPN을 확인하세요.</p>}
       {phone?.online && <React.Fragment key={phone.id}><Mirror id={phone.id} /><Files id={phone.id} /><Shell id={phone.id} /></React.Fragment>}
     </div>

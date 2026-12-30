@@ -51,7 +51,10 @@ const DEFAULT_SETTINGS = {
   browserHeadless: false, // managed mode only
   // Web Push (server/push.js): which events reach the user's devices, and whether the text shows
   pushEnabled: true,
-  pushEvents: { approval: true, plan: true, handoff: true, done: true, error: true, schedule: true },
+  pushEvents: { approval: true, question: true, plan: true, handoff: true, done: true, error: true, schedule: true },
+  askUserEnabled: true, askUserAuto: true, askUserSeconds: 90, askUserAdaptive: true,
+  askUserContinue: true, askUserFreeText: true, askUserRecommend: true,
+  askUserMultiple: true, askUserAutonomous: false, askUserFrequency: 'normal',
   pushPreview: true,
   browserAdblock: true, // agent browser: block ads/trackers (EasyList + EasyPrivacy in data/adblock)
   browserAdblockAllow: [], // sites where blocking is off

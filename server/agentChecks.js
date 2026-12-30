@@ -55,7 +55,7 @@ async function textFile(root,file,max=512*1024) {
     info:{path:relative,sha256:digest(data),bytes:data.length}};
 }
 
-export async function assertState(root,{path:file,check,expected},signal) {
+export async function assertState(root,{path:file,check,expected,whole=false},signal) {
   if(!checks.includes(check))throw new Error('Unknown assertion.');
   if(['contains','sha256','bytes'].includes(check) && (typeof expected!=='string'||!expected||expected.length>4096))
     throw new Error('Supply expected as a non-empty string up to 4096 characters.');
@@ -71,7 +71,7 @@ export async function assertState(root,{path:file,check,expected},signal) {
       const {text,info}=await textFile(root,file,2*1024*1024);
       facts.sha256=info.sha256;
       const at=text.indexOf(expected);
-      pass=at!==-1;
+      pass=whole ? text.replace(/\r?\n$/,'')===expected : at!==-1;
       if(pass)facts.line=text.slice(0,at).split('\n').length;
     }
     if(check==='sha256'){
@@ -158,5 +158,5 @@ export async function inspectCode(root,{path:file,operation,name}) {
   for(const item of shown)if(item.message)item.message=item.message.slice(0,500);
   while(JSON.stringify(shown).length>20000)shown.pop();
   return {output:JSON.stringify({...info,operation,scope:'single file',count:items.length,items:shown,truncated:shown.length<items.length}),
-    meta:{path:info.path,sha256:info.sha256,noEvidence:operation==='diagnostics'&&items.length>0}};
+    meta:{path:info.path,sha256:info.sha256,diagnostics:operation==='diagnostics'?items.length:undefined,noEvidence:operation==='diagnostics'&&items.length>0}};
 }

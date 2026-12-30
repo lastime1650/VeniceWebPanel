@@ -66,6 +66,8 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
   let view;
   let accepting = true;
   let activeRequest;
+  // The loop has noticed the waiting messages and reads them next: too late to take one back
+  let noticed = false;
   const attachments = new Map();
   const pending = () => data.inputs.slice(data.state.consumed || 0);
   const checkOpen = () => {
@@ -73,7 +75,10 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
   };
   function wakeInput(immediate) {
     wake?.();
-    if (immediate) activeRequest?.abort();
+    if (immediate && activeRequest) {
+      noticed = true;
+      activeRequest.abort();
+    }
     onStatus?.();
   }
   const job = {
@@ -83,14 +88,18 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
     get accepting() { return accepting && !closed; },
     seal() { accepting = false; },
     get waitingInputs() {
-      return pending().map(({id,origin,text,at,immediate})=>({id,origin:origin||'user',at,immediate,preview:text.slice(0,120)}));
+      return pending().map(({id,origin,text,at,immediate,attachmentNames})=>({id,origin:origin||'user',at,immediate,
+        preview:text.slice(0,120),files:attachmentNames?.length}));
     },
     // Only the current generation owns this signal. A new request never inherits
     // its cancellation. Running edits keep the original turn's stop signal.
     request(parent) {
       const local = new AbortController();
       activeRequest = local;
-      if (pending().some(d=>d.immediate)) local.abort();
+      if (pending().some(d=>d.immediate)) {
+        noticed = true;
+        local.abort();
+      }
       return {
         signal:AbortSignal.any([parent,local.signal]),
         get interrupted(){ return local.signal.aborted && !parent.aborted; },
@@ -104,15 +113,13 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       if(value.length>64000)throw new Error('중간 메시지는 64,000자 이하로 입력해 주세요.');
       if(pending().length>=40)throw new Error('대기 중인 메시지가 많습니다. 잠시 뒤 다시 시도하세요.');
       const item={id:randomUUID(),text:value,at:Date.now(),origin,from,immediate:!!immediate};
-      const previous=data.state.missingAttachment;
       if(files?.length){
         item.attachmentNames=files.map(f=>String(f.name||'attachment').slice(0,180));
         attachments.set(item.id,files);
-        data.state.missingAttachment=true;
       }
       data.inputs.push(item);
       try{job.save()}catch(err){
-        data.inputs.pop();attachments.delete(item.id);data.state.missingAttachment=previous;throw err;
+        data.inputs.pop();attachments.delete(item.id);throw err;
       }
       wakeInput(item.immediate);
       return item.id;
@@ -130,6 +137,28 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       const items=pending().map(d=>({...d,files:attachments.get(d.id)}));
       for(const item of items)attachments.delete(item.id);
       data.state.consumed=data.inputs.length;
+      noticed=false;
+      onStatus?.();
+      return items;
+    },
+    /**
+     * Take back what no model request has read: one message of the user by id (nothing when it is already on its
+     * way), or without an id everything that is left, for a turn that was stopped or is over.
+     */
+    withdraw(id) {
+      const out = id === undefined ? pending()
+        : closed || !accepting || noticed ? [] : pending().filter((d) => d.id === id && (d.origin || 'user') === 'user');
+      if (!out.length) return out;
+      // In place: the running loop holds this array
+      const before = data.inputs.splice(0, Infinity, ...data.inputs.filter((d) => !out.includes(d)));
+      try {
+        job.save();
+      } catch (err) {
+        data.inputs.splice(0, Infinity, ...before);
+        throw err;
+      }
+      const items = out.map((d) => ({ ...d, files: attachments.get(d.id) }));
+      for (const item of items) attachments.delete(item.id);
       onStatus?.();
       return items;
     },
@@ -162,7 +191,12 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       if (data.inputs.length - (data.state.consumed || 0) >= 20) throw new Error('이전 지시가 반영된 뒤 다시 보내 주세요.');
       return job.enqueue({text:value});
     },
-    get pending() { return data.inputs.length > (data.state.consumed || 0); },
+    // Asked by the loop before it goes on: true makes it drop what it was doing and read the messages
+    get pending() {
+      const waiting = data.inputs.length > (data.state.consumed || 0);
+      if (waiting) noticed = true;
+      return waiting;
+    },
     sleep(ms, signal) {
       if (signal.aborted || job.pending || closed) return Promise.resolve();
       return new Promise(resolve => {
@@ -180,7 +214,6 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
     close() {
       if (closed) return;
       closed = true;
-      attachments.clear();
       wake?.();
       view = undefined;
       if (sessionId) dropJob(sessionId);

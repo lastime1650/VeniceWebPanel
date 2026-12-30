@@ -53,14 +53,14 @@ export const OUTCOME_META: Record<OutcomeKey, OutcomeMeta> = {
     Icon: BadgeCheck,
   },
   completed: {
-    label: '완료',
-    hint: '응답을 마쳤습니다. 서버 검증 기록은 없습니다.',
+    label: '응답 완료',
+    hint: '이번 응답을 마쳤습니다. 이전 작업 계획은 별도로 표시됩니다.',
     cls: 'text-emerald-200/90 bg-emerald-500/10 border-emerald-400/20',
     Icon: CheckCircle2,
   },
   unverified: {
     label: '검증 보류',
-    hint: '요청한 변경을 확인할 수 있는 실행 결과가 없습니다. 결과를 직접 확인하세요.',
+    hint: '요청한 결과를 확인하지 못했습니다. 응답에 표시된 검증 사유를 확인하세요.',
     cls: 'text-amber-200 bg-amber-500/15 border-amber-400/35',
     Icon: CircleAlert,
   },

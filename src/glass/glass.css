@@ -84,6 +84,17 @@
 .glass-lite .glass-panel {
   background-color: rgb(13 15 23 / 0.96);
 }
+/* Buttons that open a list, in one row with plain ones: the same face */
+@media (min-width: 1024px) {
+  .glass-lite header [data-aside] > [data-glass-host][aria-haspopup] {
+    border-color: transparent;
+    background-color: #262a36;
+  }
+}
+/* Without blur a see-through drawer mixes its text with the page behind it */
+.glass-ui.glass-lite .floating-panel {
+  background-color: #0d0f16;
+}
 .glass-lite [class*='backdrop-blur'] {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;

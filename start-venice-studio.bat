@@ -5,8 +5,9 @@ echo Stopping any existing Venice Studio server on port 3847...
 powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-NetTCPConnection -LocalPort 3847 -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }"
 timeout /t 1 /nobreak >nul
 echo Starting Venice Studio on interactive desktop (WinSta0\Default) at 0.0.0.0:3847 ...
-start "" "http://127.0.0.1:3847"
-:run                                                                                                                                   
+rem The page opens once the server answers.
+start "" /b "C:\Program Files\nodejs\node.exe" scripts\open-when-ready.mjs
+:run                                            
 "C:\Program Files\nodejs\node.exe" --no-turbo-fast-api-calls server\index.js
 set CODE=%ERRORLEVEL%
 rem The ":run" line above is the restart label, padded so a window already running this file resumes here safely.

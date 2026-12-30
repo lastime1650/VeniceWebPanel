@@ -1,11 +1,11 @@
 import fs from 'node:fs';
 import {guidanceView} from './memoryDecisions.js';
-import {recordWork,workSummary,verifyWork} from './agentWorkRecord.js';
-import {resultFailed,trackChecks,explicitFileGoals} from './agentResults.js';
+import {missingTestRecord,recordWork,workSummary,verifyFileGoals,verifyWork} from './agentWorkRecord.js';
+import {resultFailed,trackChecks,explicitFileGoals,protectedFilePaths,requiresTestRun} from './agentResults.js';
 import { randomUUID } from 'node:crypto';
 import { assertInsideWorkspace } from './workspace.js';
 import { processManager } from './processes.js';
-import { streamChatCompletion } from './venice.js';
+import { fetchModels, streamChatCompletion } from './venice.js';
 import { callKey } from './agentContinuation.js';
 import { assertState, readMatchingEvidence } from './agentChecks.js';
 import { knowledgeVault } from './vault.js';
@@ -16,7 +16,7 @@ import { DEFAULT_PERSISTENT_LIMITS } from './persistentStore.js';
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
 const tail = (s, n) => String(s ?? '').slice(-n);
 const positive = n => Number.isFinite(Number(n)) && Number(n) > 0 ? Number(n) : 0;
-const inert = new Set([...readControls, 'tool_search', 'assert_state', 'artifact_diff', 'code_inspect', 'vault_read',
+const inert = new Set([...readControls, 'ask_user', 'tool_search', 'assert_state', 'artifact_diff', 'code_inspect', 'vault_read',
   'update_plan', 'project_inspect', 'read_output', 'read_file', 'list_directory', 'search_files', 'grep_search', 'git_status', 'bg_list', 'bg_logs',
   'memory_list', 'memory_search', 'skill_read', 'vault_search', 'session_status', 'session_read', 'session_wait', 'browser_snapshot',
   'browser_logs', 'desktop_windows', 'mobile_devices', 'mobile_screen', 'mobile_wait', 'mobile_info', 'wait_for_condition', 'browser_wait_for_user', 'browser_read']);
@@ -72,9 +72,17 @@ export function recordResult(state, t) {
   const output = String(t.output || '');
   const id = (state.sequence || 0) + 1;
   state.sequence = id;
+  const suite = t.name==='run_tests' && meta.tests?.length && typeof meta.testPassed==='boolean'
+    ? callKey('suite',[meta.runner,[...meta.tests].sort()]) : undefined;
+  if(suite && good){
+    for(const old of state.evidence){
+      if(old.suite===suite && !old.good)old.resolvedBy=id;
+    }
+  }
   state.evidence.push({ id, callId: t.id, tool: t.name, target: clip(meta.toolState?.name || t.args?.path || t.args?.command || t.args?.query || t.args?.id, 170),
     stepId: state.plan?.steps?.find(s=>s.status === 'in_progress')?.id, fileVerified:meta.fileVerified, sha256:meta.sha256,
-    good, exit: meta.exitCode, result: output.length > 560 ? clip(output, 200) + ' … ' + tail(output, 350) : output });
+     suite, beforeHash: meta.beforeHash, fileChanged: meta.fileChanged,
+     good, exit: meta.exitCode, result: output.length > 560 ? clip(output, 200) + ' … ' + tail(output, 350) : output });
   // Keep private proof inputs out of the review prompt. Check them again after
   // the provider answers, including when the run was restored from disk.
   state.assertions ||= {};
@@ -90,11 +98,11 @@ export function recordResult(state, t) {
   } else if (good && (meta.reviewRead || t.name==='read_file') && meta.sha256) {
     state.assertions[id]={path:meta.path,workspace:meta.workspace,check:'sha256',expected:meta.sha256};
   } else if (good && t.name==='apply_edits' && meta.fileVerified && meta.files?.length) {
-    state.assertions[id]={files:meta.files,workspace:meta.workspace};
+    state.assertions[id]={files:meta.files.map(f=>({...f})),workspace:meta.workspace};
   } else if (good && t.name==='delete_file' && meta.path) {
     state.assertions[id]={path:meta.path,workspace:meta.workspace,check:'absent'};
   } else if (good && t.name === 'assert_state' && meta.asserted) {
-    state.assertions[id] = { path: meta.path, check: t.args.check, expected: t.args.expected };
+    state.assertions[id] = { path: meta.path, check: t.args.check, expected: t.args.expected, sha256:meta.sha256 };
   } else if (good && t.name === 'vault_read' && meta.sourceId) {
     state.assertions[id] = { sourceId: meta.sourceId };
   } else if (good && ['write_file','edit_file'].includes(t.name) && meta.fileVerified && meta.sha256) {
@@ -199,7 +207,7 @@ function requestedMatch(job,goal,candidate) {
 export async function recoverEvidence(job,goal,verdict,{signal,allowed,sendEvent,onResult,canProceed,candidate}) {
   const {state,config}=job.data;
   const attempts=state.proofAttempts ||= [];
-  const targets=state.evidence.filter(e=>e.good&&!e.stale&&state.assertions?.[e.id]?.path).reverse();
+  const targets=state.evidence.filter(e=>e.good&&!e.stale&&state.assertions?.[e.id]?.path&&!state.assertions[e.id].replacedBy).reverse();
   const reason=verdict.gaps.join(' ').toLowerCase();
   const cited=targets.filter(e=>verdict.ids.includes(e.id)||reason.includes(e.target.toLowerCase()));
   const requested=candidate&&requestedMatch(job,goal,candidate);
@@ -256,10 +264,24 @@ export function evidenceAdvice(state) {
   return 'Identify what the reviewer could not verify. Use tool_search to find an authorized observation tool and collect independent evidence. Plan edits alone are not evidence.';
 }
 
-export async function evaluate(job, model, goal, plan, signal, usage, draft = '') {
+// Leave the worker's generation parameters alone. For the audit, reserve
+// room for the whole request and let the provider allocate its output window.
+export function reviewOutputLimit(spec, messages, expansions=0) {
+  const max=Number(spec?.maxCompletionTokens);
+  const context=Number(spec?.availableContextTokens);
+  // Large reasoning windows can delay the first verdict for minutes. Start
+  // with 10x the former allowance and expand only on actual length stops.
+  const desired=16384*4**Math.min(4,expansions);
+  const cap=Number.isSafeInteger(max)&&max>0?Math.min(max,desired):desired;
+  if(!Number.isSafeInteger(context)||context<=0)return cap;
+  const room=context-Buffer.byteLength(JSON.stringify(messages),'utf8')-1024;
+  return room>0 ? Math.min(cap,room) : undefined;
+}
+
+export async function evaluate(job, model, goal, plan, signal, usage, draft = '', fileGoals) {
   const { state, inputs } = job.data;
   const payload = {
-    model, stream: true, stream_options: { include_usage: true }, max_completion_tokens: 1600,
+    model, stream: true, stream_options: { include_usage: true },
     venice_parameters: { include_venice_system_prompt: false },
     messages: [
       { role: 'system', content: [
@@ -270,17 +292,26 @@ export async function evaluate(job, model, goal, plan, signal, usage, draft = ''
         'Evaluate the proposed final answer against the observations. Verify simple calculations from the source data yourself.',
         'Do not require presentation evidence outside the answer for requests to report a result. Do not add unrequested work.',
         'A checklist or worker claim alone is insufficient. Accept only when the requested outcome is supported.',
+        'Use only good:true observation IDs as final evidence. Historical versions (replacedBy) and earlier test failures (resolvedBy) are context. An unchanged write is not an edit. An explicit desired value already present may be confirmed without editing.',
+        'Distinguish invalid test selection from an executed failing suite. A successful syntax check is enough when only syntax was requested. Never claim tests ran without execution evidence.',
         'To pass, cite at least one relevant successful observation with id greater than reviewedThrough. Otherwise identify the missing fresh evidence.',
         'Use {"pass":true,"evidence":[1,2],"gaps":[]} with numeric observation ids, or',
         '{"pass":false,"evidence":[],"gaps":["specific missing requirement or verification"]}.',
         'Keep gaps actionable, in the user’s language, within the original scope. No new permissions.',
       ].join('\n') },
       { role: 'user', content: JSON.stringify({ goal, guidance: guidanceView(inputs,goal,4800),
-        initialChecklist: state.firstPlan, plan, work:workSummary(state), observations: state.evidence.map(e=>({
-          ...e, testedLiteral:publicCriterion(job,goal,state.assertions?.[e.id]),
+        initialChecklist: state.firstPlan, plan, work:workSummary(state), decisions:state.questionHistory, observations: state.evidence.map(e=>({
+          ...e, suite:undefined, replacedBy:state.assertions?.[e.id]?.replacedBy, testedLiteral:publicCriterion(job,goal,state.assertions?.[e.id]),
         })), reviewedThrough:state.reviewedThrough||0, previousReview: state.gaps, proposedAnswer: clip(draft, 8000) }) },
     ],
   };
+  if (!job.data.config.providerDefaultReviewLimit) {
+    const models=await fetchModels('text',false,signal).catch(()=>[]);
+    signal?.throwIfAborted();
+    const spec=models.find(m=>m.id===model)?.model_spec || job.data.config.modelCapabilities;
+    const limit=reviewOutputLimit(spec,payload.messages,state.reviewExpansions);
+    if(limit)payload.max_completion_tokens=limit;
+  }
   if (job.data.config?.schema) {
     payload.response_format = { type: 'json_schema', json_schema: { name: 'independent_review', strict: true, schema: {
       type: 'object', additionalProperties: false, required: ['pass', 'evidence', 'gaps'],
@@ -288,58 +319,84 @@ export async function evaluate(job, model, goal, plan, signal, usage, draft = ''
         gaps: { type: 'array', items: { type: 'string' } } },
     } } };
   }
-  let text = '', actual;
+  let text = '', actual, truncated=false;
   try {
     for await (const chunk of streamChatCompletion(payload, { signal, strict: true, trace: {stage:'review'} })) {
       text += chunk.choices?.[0]?.delta?.content || '';
+      if(chunk.choices?.[0]?.finish_reason==='length')truncated=true;
       if (chunk.usage) actual = chunk.usage;
     }
   } catch (err) {
     const fields = err.validation?.fields;
+    if (payload.max_completion_tokens && [400,422].includes(err.status) &&
+        (fields?.some(f=>f.field==='max_completion_tokens')||/max_completion_tokens/i.test(err.message)) &&
+        !err.validation?.inferenceId && !signal?.aborted && !job.pending && !meter(job,usage).reason) {
+      job.data.config.providerDefaultReviewLimit=true;
+      return evaluate(job,model,goal,plan,signal,usage,draft,fileGoals);
+    }
     const schemaRejected = fields?.length
       ? fields.every(({field})=>/^response_format(?:\.|$)/.test(field))
       : /response.format|json.schema/i.test(err.message);
     if (payload.response_format && [400, 422].includes(err.status) && schemaRejected &&
         !err.validation?.inferenceId && !signal?.aborted && !job.pending && !meter(job,usage).reason) {
       job.data.config.schema = false;
-      return evaluate(job, model, goal, plan, signal, usage, draft);
+      return evaluate(job, model, goal, plan, signal, usage, draft, fileGoals);
     }
     throw err;
   }
   countUsage(usage, actual, payload, text, true);
+  if(truncated){
+    state.reviewExpansions=Math.min(4,(state.reviewExpansions||0)+1);
+    return {pass:false,valid:false,ids:[],gaps:['검수 응답이 출력 한도에서 잘렸습니다.'],truncated:true};
+  }
+  delete state.reviewExpansions;
   const verdict = parseObject(text);
   const ids = Array.isArray(verdict?.evidence) ? verdict.evidence : [];
   const gaps = Array.isArray(verdict?.gaps) ? verdict.gaps.filter(x => typeof x === 'string' && x.trim()).map(s => clip(s, 160)).slice(0, 5) : [];
   const valid = typeof verdict?.pass === 'boolean' && Array.isArray(verdict.gaps);
   let pass = Boolean(draft.trim()) && valid && verdict.pass && !verdict.gaps.length && ids.length &&
-    ids.every(id => state.evidence.some(e => e.id === id && e.good)) && ids.some(id => id > (state.reviewedThrough || 0));
+    ids.every(id => state.evidence.some(e => e.id===id && (e.good ||
+      (e.resolvedBy && ids.includes(e.resolvedBy) && state.evidence.some(next=>next.id===e.resolvedBy && next.good))))) &&
+    ids.some(id => id > (state.reviewedThrough || 0) && !state.assertions?.[id]?.replacedBy);
+  if(!pass && valid && verdict.pass && !gaps.length)
+    gaps.push('변경 후의 최신 성공 증거를 인용하세요. 이전 상태나 실패한 검사만으로는 완료할 수 없습니다.');
+  if (pass) {
+    state.protectedFiles ??= protectedFilePaths(goal);
+    const {missingTarget} = await verifyFileGoals(state, fileGoals ?? explicitFileGoals(goal,inputs), signal);
+    if (missingTarget && Object.keys(state.latestFiles || {}).length) {
+      const conflicts = Object.entries(state.unresolved).filter(([k])=>k.startsWith('goal:'));
+      return { pass:false, valid, ids, targetConflict:true, gaps:conflicts.slice(0,5).map(([,label])=>label) };
+    }
+  }
   // Every failure the harness detected blocks a pass: assertions, tests and type checks, failed
   // commands (cmd:), failed file writes (file:) and unmatched requested values (goal:).
   // Only a later successful rerun of the same check clears one; a reviewer verdict never does.
-  const open=Object.entries(state.unresolved||{}).filter(([key])=>/^(?:assert|test|ts|cmd|file|goal):/.test(key));
+  if(pass && missingTestRecord(state) && (requiresTestRun(goal)||inputs.some(i=>(!i.origin||i.origin==='user')&&requiresTestRun(i.text)))){
+    pass=false;
+    gaps.push('요청한 테스트 실행 및 통과 기록이 없습니다.');
+  }
+  const open=Object.entries(state.unresolved||{}).filter(([key])=>/^(?:assert|test|syntax|ts|cmd|file|goal|stale):/.test(key));
   if (pass && open.length) {
     pass=false;
     gaps.push('실패한 검사·명령·파일 작업을 다시 확인하세요. '+open.slice(0,3).map(([,label])=>label).join(', '));
-  }
-  if(pass)for(const proof of explicitFileGoals(goal,inputs)){
-    const seen=Object.values(state.latestFiles||{}).some(f=>f.path===proof.path)||Object.values(state.assertions||{}).some(a=>a.path===proof.path||a.files?.some(f=>f.path===proof.path));
-    if(!seen){
-      pass=false;
-      gaps.push('요청한 파일의 최신 근거가 없습니다. '+proof.path);
-      break;
-    }
-    const fresh=await assertState(job.data.config.workspacePath,proof,signal).catch(()=>null);
-    signal?.throwIfAborted();
-    if(!fresh?.meta.asserted){
-      pass=false;
-      gaps.push('요청한 값과 파일이 일치하는지 다시 검사하세요. '+proof.path);
-      break;
-    }
   }
   if (pass) {
     for (const id of new Set(ids)) {
       const proof = state.assertions?.[id];
       if (!proof) continue;
+      // A cited comparison can include the preimage. It never suffices on
+      // its own, and all current versions are still checked by verifyWork.
+      const replaced=(proof.files||[proof]).filter(f=>f.replacedBy);
+      if(replaced.some(f=>!ids.some(other=>{
+        if(other<f.replacedBy)return false;
+        const next=state.assertions?.[other];
+        return next && (next.files||[next]).some(item=>!item.replacedBy && item.path===f.path);
+      }))){
+        pass=false;
+        gaps.push('이전 상태 외에 변경 후의 증거도 인용하세요.');
+        continue;
+      }
+      if(proof.replacedBy)continue;
       signal?.throwIfAborted();
       try {
         if (proof.sourceId) {
@@ -354,6 +411,7 @@ export async function evaluate(job, model, goal, plan, signal, usage, draft = ''
         if (proof.workspace && proof.workspace !== root) throw new Error('Outside this run');
         if(proof.files){
           for(const f of proof.files){
+            if(f.replacedBy)continue;
             const check=await assertState(root,{path:f.path,check:'sha256',expected:f.sha256},signal);
             if(!check.meta.asserted)throw Error('Changed: '+f.path);
           }

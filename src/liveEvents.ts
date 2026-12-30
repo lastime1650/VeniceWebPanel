@@ -7,7 +7,7 @@ import { RUNTIME_CLIENT_ID } from './clientId';
 type Listener = (data: any) => void;
 
 // `connected` and `resync` come from this module, the others from the server
-const SERVER_EVENTS = ['state', 'status', 'snapshot', 'session_saved', 'session_created', 'report', 'proc_list', 'proc_log', 'schedule_done'] as const;
+const SERVER_EVENTS = ['state', 'questions', 'status', 'snapshot', 'session_saved', 'session_created', 'report', 'proc_list', 'proc_log', 'schedule_done'] as const;
 export type LiveEvent = (typeof SERVER_EVENTS)[number] | 'connected' | 'resync';
 
 const RETRY_MS = 5000;
@@ -56,7 +56,7 @@ function receive(event: (typeof SERVER_EVENTS)[number], data: any) {
 function open() {
   window.clearTimeout(retryTimer);
   source?.close();
-  const es = new EventSource(`/api/runtime/events?client=${encodeURIComponent(RUNTIME_CLIENT_ID)}&with=processes,schedules`);
+  const es = new EventSource(`/api/runtime/events?client=${encodeURIComponent(RUNTIME_CLIENT_ID)}&with=processes,schedules,questions`);
   source = es;
   es.onopen = () => setConnected(true);
   es.onerror = () => {

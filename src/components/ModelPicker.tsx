@@ -162,11 +162,11 @@ export const ModelPicker: React.FC<ModelPickerProps> = ({
 
   // 글래스 UI 판: 버튼이 펼쳐져 목록 판이 되는 GlassPopover (열림 상태는 그대로 open — 바깥 누름·Esc 도 setOpen(false))
   return (
-    <div ref={containerRef} className="relative min-w-0 flex-1 sm:flex-none">
+    <div ref={containerRef} data-keep className="relative min-w-0 flex-1 sm:flex-initial lg:flex-[1_1_190px] lg:max-w-max">
       <GlassPopover open={open} onOpenChange={setOpen}>
         <GlassPopoverTrigger
           onContextMenu={(e) => selected && handleModelContextMenu(e, selected)}
-          className="!h-11 !justify-between !shrink gap-2 !pl-4 !pr-3 text-left w-full sm:w-auto max-w-full sm:max-w-[340px] min-w-0 [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1 [&>span:last-child]:!gap-2"
+          className="!h-11 !justify-between !shrink gap-2 !pl-4 !pr-3 text-left w-full max-w-full sm:max-w-[340px] lg:max-w-[420px] min-w-0 [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1 [&>span:last-child]:!gap-2"
         >
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">

@@ -205,7 +205,8 @@ export function buildIndex({root,host,args,config,files,canon,allowed,rel,inside
         reason:selected?'explicit':distance!==undefined?'dependency':loader?'literal loader name':'same basename',
         distance,sha256:item.sha256});
     }
-    if(selected&&items.length!==new Set(selected.map(canon)).size)throw Error('Expected regular test files (.test, .spec or test directory).');
+    if(selected&&items.length!==new Set(selected.map(canon)).size)
+      throw Object.assign(Error('Expected regular test files (.test, .spec or test directory). Use code_inspect diagnostics to check source syntax.'),{code:'INVALID_TEST_SELECTION'});
     return items;
   }
   return {summary,index,dependencies,tests,records,outbound,incoming,name,reach};

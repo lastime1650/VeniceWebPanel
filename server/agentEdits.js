@@ -109,9 +109,10 @@ export async function applyBatch(root,args,ctx,signal){
       await cp?.captureAfterMutation(e.resolved,e.afterHash);
     }
     for(const e of published)ctx.observedFiles?.set(fileKey(e.resolved),e.wrote??e.afterHash);
-    const files=published.map(e=>({path:e.relative,sha256:e.afterHash,...(e.wrote?{reformatted:true}:{})}));
-    return {output:JSON.stringify({applied:files.length,files})+(files.some(f=>f.reformatted)?'\nHooks reformatted the files marked reformatted. Re-read them before editing them again.':''),diff:plan.diff,
-      meta:{files,fileChanged:true,fileVerified:true,hooksPassed:true,workspace:root}};
+    const files=published.map(e=>({path:e.relative,beforeHash:e.beforeHash,sha256:e.afterHash,changed:e.beforeHash!==e.afterHash,...(e.wrote?{reformatted:true}:{})}));
+    const changed=files.filter(f=>f.changed).length;
+    return {output:JSON.stringify({applied:files.length,changed,files})+(files.some(f=>f.reformatted)?'\nHooks reformatted the files marked reformatted. Re-read them before editing them again.':''),diff:plan.diff,
+      meta:{files,fileChanged:changed>0,fileVerified:true,hooksPassed:true,workspace:root}};
   }catch(err){
     const conflicts=[];
     for(const e of published.reverse()){
