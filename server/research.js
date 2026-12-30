@@ -1,7 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR, loadSettings, writeJsonAtomic } from './config.js';
+import { DATA_DIR, loadSettings, readJsonDurable, updateJson } from './config.js';
 import { venicePostJson, streamChatCompletion } from './venice.js';
 import { knowledgeVault } from './vault.js';
 import { recordUsageEvent, dailyBudgetStatus } from './analytics.js';
@@ -24,27 +23,16 @@ function checkDailyBudget() {
 }
 
 export function listResearchReports() {
-  try {
-    if (fs.existsSync(REPORTS_PATH)) {
-      const data = JSON.parse(fs.readFileSync(REPORTS_PATH, 'utf8'));
-      return Array.isArray(data) ? data : [];
-    }
-  } catch {}
-  return [];
+  return readJsonDurable(REPORTS_PATH, [], Array.isArray);
 }
 
 async function saveResearchReport(report) {
-  const list = listResearchReports();
-  list.unshift(report);
-  await writeJsonAtomic(REPORTS_PATH, list.slice(0, 30));
+  await updateJson(REPORTS_PATH, [], (list) => [report, ...list].slice(0, 30));
   return report;
 }
 
 export async function deleteResearchReport(id) {
-  const list = listResearchReports();
-  const next = list.filter((r) => r.id !== id);
-  await writeJsonAtomic(REPORTS_PATH, next);
-  return next;
+  return updateJson(REPORTS_PATH, [], (list) => list.filter((r) => r.id !== id));
 }
 
 async function runSingleResearchHop(subQuery, model, signal) {
@@ -72,7 +60,7 @@ async function runSingleResearchHop(subQuery, model, signal) {
         enable_web_scraping: true,
       },
     },
-    { signal }
+    { signal, timeoutMs: 300_000 } // searches the web before it answers
   );
 
   const content = resp?.choices?.[0]?.message?.content || '';
@@ -129,7 +117,7 @@ export async function runDeepResearch({
       ],
       venice_parameters: { include_venice_system_prompt: false },
     },
-    { signal }
+    { signal, timeoutMs: 300_000 } // searches the web before it answers
   );
 
   charge(planResp?.usage, cleanTopic, planResp?.choices?.[0]?.message?.content);

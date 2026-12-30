@@ -21,6 +21,8 @@ import {
   Brain,
 } from 'lucide-react';
 import { api } from './api';
+import { onLive } from './liveEvents';
+import { ErrorBoundary, ScreenError } from './components/ErrorBoundary';
 import type {
   Attachment,
   GalleryItem,
@@ -57,9 +59,11 @@ export interface ChatIncomingPayload {
 
 export default function App() {
   return (
-    <ContextMenuProvider>
-      <VeniceStudioShell />
-    </ContextMenuProvider>
+    <ErrorBoundary fallback={(error, retry) => <ScreenError error={error} onRetry={retry} />}>
+      <ContextMenuProvider>
+        <VeniceStudioShell />
+      </ContextMenuProvider>
+    </ErrorBoundary>
   );
 }
 
@@ -118,16 +122,11 @@ function VeniceStudioShell() {
 
   // Subscribe to Cron Automation Scheduler completion notifications
   useEffect(() => {
-    const es = new EventSource('/api/schedules/stream');
-    es.addEventListener('schedule_done', (evt) => {
-      try {
-        const run = JSON.parse((evt as MessageEvent).data) as { jobId?: string; jobName: string; status: string; outcome?: string; verified?: boolean };
-        const view = scheduleRunView(run);
-        showToast(`예약 작업 "${run.jobName}" ${view.label}`, scheduleToastKind(view.tone));
-        notifyIfBackgrounded(`Venice 예약 작업 ${view.label}: ${run.jobName}`, `결과: ${view.label}`, `schedule-${run.jobId || run.jobName}`);
-      } catch {}
+    return onLive('schedule_done', (run: { jobId?: string; jobName: string; status: string; outcome?: string; verified?: boolean }) => {
+      const view = scheduleRunView(run);
+      showToast(`예약 작업 "${run.jobName}" ${view.label}`, scheduleToastKind(view.tone));
+      notifyIfBackgrounded(`Venice 예약 작업 ${view.label}: ${run.jobName}`, `결과: ${view.label}`, `schedule-${run.jobId || run.jobName}`);
     });
-    return () => es.close();
   }, [showToast, notifyIfBackgrounded]);
 
   const loadGallery = useCallback(async () => {
@@ -435,6 +434,7 @@ function VeniceStudioShell() {
         ) : (
           <>
             <div className={tab === 'chat' || tab === 'agent' ? 'flex h-full w-full min-h-0' : 'hidden'}>
+              <ErrorBoundary fallback={(error, retry) => <ScreenError error={error} onRetry={retry} />}>
               <ChatAgentView
                 mode={chatAgentMode}
                 textModels={textModels}
@@ -453,15 +453,20 @@ function VeniceStudioShell() {
                 onOpenArena={() => setTab('arena')}
                 onNotifyComplete={notifyIfBackgrounded}
               />
+              </ErrorBoundary>
             </div>
             {/* 캐릭터 대화: 한 번 열면 탭을 옮겨도 유지 (VRM·오디오 재로딩 방지) */}
             {characterVisited && (
               <div className={tab === 'character' ? 'h-full w-full' : 'hidden'}>
-                <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-slate-400">캐릭터 대화 불러오는 중…</div>}>
-                  <CharacterTalkView />
-                </Suspense>
+                <ErrorBoundary fallback={(error, retry) => <ScreenError error={error} onRetry={retry} />}>
+                  <Suspense fallback={<div className="h-full flex items-center justify-center text-xs text-slate-400">캐릭터 대화 불러오는 중…</div>}>
+                    <CharacterTalkView />
+                  </Suspense>
+                </ErrorBoundary>
               </div>
             )}
+            {/* 이 아래 탭들은 옮길 때마다 새로 그려진다: 오류도 그 탭에만 남는다 */}
+            <ErrorBoundary resetKey={tab} fallback={(error, retry) => <ScreenError error={error} onRetry={retry} />}>
             {tab === 'arena' && (
               <ArenaView
                 textModels={textModels}
@@ -533,6 +538,7 @@ function VeniceStudioShell() {
                 onRefreshCatalog={() => loadCatalog(true)}
               />
             )}
+            </ErrorBoundary>
           </>
         )}
       </div>

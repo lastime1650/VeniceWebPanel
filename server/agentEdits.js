@@ -64,7 +64,7 @@ export async function applyBatch(root,args,ctx,signal){
       signal?.throwIfAborted();
       e.original=await read(e.resolved);
       if(fingerprint(e.original)!==e.beforeHash)throw Error('Source changed: '+e.relative);
-      await cp?.captureBeforeMutation(root,e.relative,e.resolved,'apply_edits');
+      await cp?.captureBeforeMutation(root,e.relative,e.resolved,'apply_edits',undefined,f=>ctx.observedFiles?.get(fileKey(f)));
       const folder=path.dirname(e.resolved);
       const first=await fs.mkdir(folder,{recursive:true});
       if(first){
@@ -84,19 +84,33 @@ export async function applyBatch(root,args,ctx,signal){
       else await fs.rename(e.tmp,e.resolved);
       published.push(e);
     }
+    let hooked=false;
+    // A formatter hook may rewrite any of the files just written: what it leaves is part of this change
+    const adopt=async()=>{
+      if(!hooked)return;
+      for(const e of published){
+        scopedPath(root,e.relative);
+        const now=fingerprint(await read(e.resolved));
+        if(now!==e.afterHash){e.wrote??=e.afterHash;e.afterHash=now}
+      }
+    };
+    try{
+      for(const e of published){
+        signal?.throwIfAborted();
+        const hooks=await runHooksForEvent('post_edit',{workspace:root,filePath:e.relative,signal});
+        if(hooks?.ran){hooked=true;ctx.sendEvent?.('hook_result',{filePath:e.relative,...hooks})}
+        signal?.throwIfAborted();
+        if(hooks?.passed===false)throw Error('Post-edit checks failed: '+e.relative);
+      }
+    }finally{await adopt()}
     for(const e of published){
-      signal?.throwIfAborted();
-      const hooks=await runHooksForEvent('post_edit',{workspace:root,filePath:e.relative});
-      if(hooks?.ran)ctx.sendEvent?.('hook_result',{filePath:e.relative,...hooks});
-      if(hooks?.passed===false)throw Error('Post-edit checks failed: '+e.relative);
-    }
-    for(const e of published){
+      if(e.afterHash===null)throw Error('A hook removed the file: '+e.relative);
       await check(e,e.afterHash);
       await cp?.captureAfterMutation(e.resolved,e.afterHash);
     }
-    for(const e of published)ctx.observedFiles?.set(fileKey(e.resolved),e.afterHash);
-    const files=published.map(e=>({path:e.relative,sha256:e.afterHash}));
-    return {output:JSON.stringify({applied:files.length,files}),diff:plan.diff,
+    for(const e of published)ctx.observedFiles?.set(fileKey(e.resolved),e.wrote??e.afterHash);
+    const files=published.map(e=>({path:e.relative,sha256:e.afterHash,...(e.wrote?{reformatted:true}:{})}));
+    return {output:JSON.stringify({applied:files.length,files})+(files.some(f=>f.reformatted)?'\nHooks reformatted the files marked reformatted. Re-read them before editing them again.':''),diff:plan.diff,
       meta:{files,fileChanged:true,fileVerified:true,hooksPassed:true,workspace:root}};
   }catch(err){
     const conflicts=[];

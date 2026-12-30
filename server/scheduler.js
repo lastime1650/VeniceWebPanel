@@ -1,7 +1,6 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR, loadSettings, writeJsonAtomic } from './config.js';
+import { DATA_DIR, DURABLE, loadSettings, readJsonDurable, writeJsonAtomic } from './config.js';
 import { DEFAULT_PERSISTENT_LIMITS } from './persistentStore.js';
 import { linkedUsage } from './agentMetrics.js';
 
@@ -88,45 +87,56 @@ export function runCollector() {
 const SCHEDULES_PATH = path.join(DATA_DIR, 'schedules.json');
 const SCHEDULE_RUNS_PATH = path.join(DATA_DIR, 'schedule-runs.json');
 
-function matchCronField(expr, value) {
-  const raw = String(expr || '*').trim();
-  if (raw === '*') return true;
-  for (const part of raw.split(',')) {
-    const seg = part.trim();
-    if (!seg) continue;
-    if (seg.startsWith('*/')) {
-      const step = Number(seg.slice(2));
-      if (Number.isInteger(step) && step > 0 && value % step === 0) return true;
-    } else if (seg.includes('-')) {
-      const [aStr, bStr] = seg.split('-');
-      const a = Number(aStr);
-      const b = Number(bStr);
-      if (Number.isInteger(a) && Number.isInteger(b) && value >= a && value <= b) return true;
-    } else {
-      const num = Number(seg);
-      if (Number.isInteger(num) && num === value) return true;
-    }
+const CRON_FIELDS = [
+  { name: '분', min: 0, max: 59 },
+  { name: '시', min: 0, max: 23 },
+  { name: '일', min: 1, max: 31 },
+  { name: '월', min: 1, max: 12, names: ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'] },
+  { name: '요일', min: 0, max: 7, names: ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] },
+];
+
+/** The values one cron field stands for: *, 5, 1-5, 0-30/5, 10/15, MON-FRI and lists of these. Throws when it is not valid. */
+function parseCronField(expr, { name, min, max, names }) {
+  const bad = () => new Error(`Cron 식의 "${name}" 칸을 이해할 수 없습니다: ${expr}`);
+  const number = (raw) => {
+    const at = names ? names.indexOf(raw.toLowerCase()) : -1;
+    const n = at >= 0 ? at + min : /^\d+$/.test(raw) ? Number(raw) : NaN;
+    if (!(n >= min && n <= max)) throw bad();
+    return n;
+  };
+  const values = new Set();
+  for (const part of expr.split(',')) {
+    const m = /^(\*|[a-z0-9]+)(?:-([a-z0-9]+))?(?:\/(\d+))?$/i.exec(part);
+    if (!m || (m[1] === '*' && m[2])) throw bad();
+    const step = m[3] ? Number(m[3]) : 1;
+    const from = m[1] === '*' ? min : number(m[1]);
+    const to = m[1] === '*' ? max : m[2] ? number(m[2]) : m[3] ? max : from;
+    if (step < 1 || to < from) throw bad();
+    for (let v = from; v <= to; v += step) values.add(name === '요일' ? v % 7 : v); // 7 is Sunday too
   }
-  return false;
+  return values;
+}
+
+export function parseCron(cronExpr) {
+  const fields = String(cronExpr || '').trim().split(/\s+/);
+  if (fields.length !== 5) throw new Error('Cron 식은 다섯 칸이어야 합니다 (예: "0 9 * * *", "*/30 * * * *").');
+  const sets = fields.map((f, i) => parseCronField(f, CRON_FIELDS[i]));
+  // As in cron: when both the day of month and the weekday are given, either one is enough
+  return { sets, eitherDay: !fields[2].startsWith('*') && !fields[4].startsWith('*') };
 }
 
 export function matchesCronExpression(cronExpr, date = new Date()) {
-  const fields = String(cronExpr || '').trim().split(/\s+/);
-  if (fields.length !== 5) return false;
-  const [min, hour, dom, mon, dow] = fields;
-  return (
-    matchCronField(min, date.getMinutes()) &&
-    matchCronField(hour, date.getHours()) &&
-    matchCronField(dom, date.getDate()) &&
-    matchCronField(mon, date.getMonth() + 1) &&
-    matchCronField(dow, date.getDay())
-  );
+  let cron;
+  try { cron = parseCron(cronExpr); } catch { return false; }
+  const [min, hour, dom, mon, dow] = cron.sets;
+  const day = dom.has(date.getDate()), weekday = dow.has(date.getDay());
+  return min.has(date.getMinutes()) && hour.has(date.getHours()) && mon.has(date.getMonth() + 1) &&
+    (cron.eitherDay ? day || weekday : day && weekday);
 }
 
 class AutomationScheduler {
   constructor() {
-    this.jobs = this._loadJson(SCHEDULES_PATH, []);
-    this.runs = this._loadJson(SCHEDULE_RUNS_PATH, []);
+    this.reload();
     this.runningJobs = new Set();
     this.lastMinuteKey = '';
     this.timer = null;
@@ -134,14 +144,10 @@ class AutomationScheduler {
     this.subscribers = new Set();
   }
 
-  _loadJson(filePath, fallback) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-        return Array.isArray(data) ? data : fallback;
-      }
-    } catch {}
-    return fallback;
+  /** Take the lists from disk (start, and after a backup was restored). */
+  reload() {
+    this.jobs = readJsonDurable(SCHEDULES_PATH, [], Array.isArray);
+    this.runs = readJsonDurable(SCHEDULE_RUNS_PATH, [], Array.isArray);
   }
 
   _emit(event, data) {
@@ -204,9 +210,7 @@ class AutomationScheduler {
     const cron = String(payload.cron || '').trim();
     const prompt = String(payload.prompt || '').trim();
     if (!name || !prompt) throw new Error('Job name and prompt are required.');
-    if (cron.split(/\s+/).length !== 5) {
-      throw new Error('Cron expression must have 5 fields (e.g. "0 9 * * *" or "*/30 * * * *").');
-    }
+    parseCron(cron); // refuse a schedule that would never run
 
     const settings = loadSettings();
     const id = payload.id || `cron_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
@@ -219,6 +223,7 @@ class AutomationScheduler {
       workspacePath: payload.workspacePath || settings.workspacePath,
       prompt,
       enabled: payload.enabled !== false,
+      ...(payload.limits && typeof payload.limits === 'object' ? { limits: payload.limits } : {}),
       lastRunAt: payload.lastRunAt || null,
       lastStatus: payload.lastStatus || null,
       createdAt: payload.createdAt || new Date().toISOString(),
@@ -227,7 +232,7 @@ class AutomationScheduler {
     const idx = this.jobs.findIndex((j) => j.id === id);
     if (idx >= 0) this.jobs[idx] = { ...this.jobs[idx], ...entry };
     else this.jobs.unshift(entry);
-    await writeJsonAtomic(SCHEDULES_PATH, this.jobs);
+    await writeJsonAtomic(SCHEDULES_PATH, this.jobs, DURABLE);
     return this.listJobs();
   }
 
@@ -235,13 +240,13 @@ class AutomationScheduler {
     const job = this.jobs.find((j) => j.id === id);
     if (!job) throw new Error(`Schedule not found: ${id}`);
     job.enabled = !job.enabled;
-    await writeJsonAtomic(SCHEDULES_PATH, this.jobs);
+    await writeJsonAtomic(SCHEDULES_PATH, this.jobs, DURABLE);
     return this.listJobs();
   }
 
   async deleteJob(id) {
     this.jobs = this.jobs.filter((j) => j.id !== id);
-    await writeJsonAtomic(SCHEDULES_PATH, this.jobs);
+    await writeJsonAtomic(SCHEDULES_PATH, this.jobs, DURABLE);
     return this.listJobs();
   }
 
@@ -287,7 +292,7 @@ class AutomationScheduler {
     job.lastRunAt = finishedAt;
     job.lastStatus = status;
     job.lastOutcome = outcome;
-    await writeJsonAtomic(SCHEDULES_PATH, this.jobs);
+    await writeJsonAtomic(SCHEDULES_PATH, this.jobs, DURABLE);
 
     const runRecord = {
       id: runId,
@@ -305,7 +310,7 @@ class AutomationScheduler {
     };
     this.runs.unshift(runRecord);
     this.runs = this.runs.slice(0, 60);
-    await writeJsonAtomic(SCHEDULE_RUNS_PATH, this.runs);
+    await writeJsonAtomic(SCHEDULE_RUNS_PATH, this.runs, DURABLE);
 
     this._emit('schedule_done', runRecord);
     return runRecord;

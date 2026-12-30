@@ -132,6 +132,14 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
   onSendToChat,
 }) => {
   const { copyText, showToast, askConfirm } = useContextMenu();
+  /** A button's work: a failure is shown instead of being lost. */
+  const act = async (work: () => Promise<unknown>) => {
+    try {
+      await work();
+    } catch (err: any) {
+      showToast(err?.message || '요청을 처리하지 못했습니다.', 'error');
+    }
+  };
   const [section, setSection] = useState<HubSection>(initialSection);
 
   useEffect(() => {
@@ -687,24 +695,24 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                                   size="sm"
                                   material="tinted"
                                   className={PRIMARY}
-                                  onClick={async () => {
+                                  onClick={() => act(async () => {
                                     const res = await api.saveMemoryDoc({ workspace: ws, filename: 'AGENTS.md' });
                                     setEditingDoc({ workspace: ws, filename: res.filename, content: res.content });
                                     await loadMemoriesAndDocs();
                                     showToast(`${wsName}/AGENTS.md 생성 완료`, 'success');
-                                  }}
+                                  })}
                                 >
                                   + AGENTS.md 생성
                                 </GlassButton>
                               )}
                               <GlassButton
                                 size="sm"
-                                onClick={async () => {
+                                onClick={() => act(async () => {
                                   const res = await api.saveMemoryDoc({ workspace: ws, filename: 'SKILLS.md' });
                                   setEditingDoc({ workspace: ws, filename: res.filename, content: res.content });
                                   await loadMemoriesAndDocs();
                                   showToast(`${wsName}/SKILLS.md 생성/열기 완료`, 'success');
-                                }}
+                                })}
                               >
                                 + SKILLS.md
                               </GlassButton>
@@ -753,11 +761,11 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                             className={PRIMARY}
                             icon={<Save />}
                             iconPosition="start"
-                            onClick={async () => {
+                            onClick={() => act(async () => {
                               await api.saveMemoryDoc(editingDoc);
                               await loadMemoriesAndDocs();
                               showToast(`${editingDoc.filename} 저장 완료`, 'success');
-                            }}
+                            })}
                           >
                             저장
                           </GlassButton>
@@ -829,7 +837,7 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                       <GlassButton
                         material="tinted"
                         className={`w-full ${PRIMARY}`}
-                        onClick={async () => {
+                        onClick={() => act(async () => {
                           if (!skillSlug.trim() || !skillBody.trim()) return;
                           await api.saveModularSkill({
                             scope: skillScope,
@@ -846,7 +854,7 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                           setSkillFormOpen(false);
                           await loadMemoriesAndDocs();
                           showToast('모듈형 SKILL.md를 저장했습니다.', 'success');
-                        }}
+                        })}
                       >
                         SKILL.md 저장
                       </GlassButton>
@@ -1019,10 +1027,10 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                                 size="sm"
                                 icon={<PowerOff />}
                                 iconPosition="start"
-                                onClick={async () => {
+                                onClick={() => act(async () => {
                                   const res = await api.disconnectMcpServer(s.id);
                                   setMcpServers(res.servers);
-                                }}
+                                })}
                               >
                                 해제
                               </GlassButton>
@@ -1057,10 +1065,10 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                               title="서버 삭제"
                               icon={<Trash2 className="text-rose-400" />}
                               className="w-8 !px-0"
-                              onClick={async () => {
+                              onClick={() => act(async () => {
                                 const res = await api.deleteMcpServer(s.id);
                                 setMcpServers(res.servers || []);
-                              }}
+                              })}
                             />
                           </div>
                         </div>
@@ -1124,7 +1132,7 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                     disabled={vaultBusy}
                     icon={<RefreshCw className={vaultBusy ? 'animate-spin' : ''} />}
                     iconPosition="start"
-                    onClick={async () => {
+                    onClick={() => act(async () => {
                       setVaultBusy(true);
                       try {
                         setVaultStatus(await api.reindexVault());
@@ -1132,7 +1140,7 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                       } finally {
                         setVaultBusy(false);
                       }
-                    }}
+                    })}
                   >
                     재인덱싱
                   </GlassButton>
@@ -1162,7 +1170,7 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                         <span className="truncate">{folder}</span>
                         <button
                           type="button"
-                          onClick={async () => {
+                          onClick={() => act(async () => {
                             const next = (vaultStatus?.folders || []).filter((f) => f !== folder);
                             setVaultBusy(true);
                             try {
@@ -1170,7 +1178,7 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                             } finally {
                               setVaultBusy(false);
                             }
-                          }}
+                          })}
                           className={`${ROW_ICON_BTN} p-1! text-slate-500 hover:bg-rose-500/20! hover:text-rose-300 shrink-0`}
                           title="폴더 빼기"
                           aria-label="폴더 빼기"
@@ -1185,11 +1193,11 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
 
               {/* Instant Search Tester */}
               <form
-                onSubmit={async (e) => {
+                onSubmit={(e) => act(async () => {
                   e.preventDefault();
                   if (!vaultQuery.trim()) return;
                   setVaultHits(await api.searchVault(vaultQuery.trim(), 8));
-                }}
+                })}
                 className="flex items-center gap-2"
               >
                 <div className="flex-1 min-w-0">
@@ -1476,10 +1484,10 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                                 size="sm"
                                 label={j.enabled ? '활성' : '일시정지됨'}
                                 checked={j.enabled}
-                                onChange={async () => {
+                                onChange={() => act(async () => {
                                   const res = await api.toggleSchedule(j.id);
                                   setJobs(res.jobs);
-                                }}
+                                })}
                               />
                               <GlassButton
                                 size="sm"
@@ -1487,10 +1495,10 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
                                 title="예약 작업 삭제"
                                 icon={<Trash2 className="text-rose-400" />}
                                 className="w-8 !px-0"
-                                onClick={async () => {
+                                onClick={() => act(async () => {
                                   const res = await api.deleteSchedule(j.id);
                                   setJobs(res.jobs);
-                                }}
+                                })}
                               />
                             </div>
                           </div>
@@ -1576,8 +1584,9 @@ export const CommandHubView: React.FC<CommandHubViewProps> = ({
           setVaultFolderModalOpen(false);
           setVaultBusy(true);
           try {
-            const next = [...(vaultStatus?.folders || []), p];
-            setVaultStatus(await api.setVaultFolders(next));
+            // The list may not have been loaded yet: writing without it would drop the folders already there
+            const folders = (vaultStatus ?? (await api.getVaultStatus())).folders || [];
+            setVaultStatus(await api.setVaultFolders(folders.includes(p) ? folders : [...folders, p]));
             showToast(`"${p}" 폴더를 지식 창고에 인덱싱했습니다.`, 'success');
           } catch (err: any) {
             showToast(err.message, 'error');

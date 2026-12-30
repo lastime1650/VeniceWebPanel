@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { DATA_DIR } from './config.js';
+import { DATA_DIR, whenUnlocked } from './config.js';
 
 const folder = path.join(DATA_DIR, 'persistent');
 const filename = id => path.join(folder, createHash('sha256').update(id).digest('hex') + '.json');
@@ -27,8 +27,31 @@ export function pendingJobs() {
   return records;
 }
 
+const lateDrops = new Map(); // file -> timer of a delete that is still refused
+/**
+ * Never throws: it runs inside Stop and abort listeners, where an exception would end the server or leave the
+ * run going. A file that stays locked is deleted later, unless a new run of the session has written it again.
+ */
 export function dropJob(id) {
-  try { fs.unlinkSync(filename(id)); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+  const file = filename(id);
+  clearTimeout(lateDrops.get(file));
+  lateDrops.delete(file);
+  const attempt = (left) => {
+    try {
+      whenUnlocked(() => fs.unlinkSync(file));
+      lateDrops.delete(file);
+    } catch (err) {
+      if (err.code === 'ENOENT') return void lateDrops.delete(file);
+      if (left <= 0) {
+        lateDrops.delete(file);
+        return console.error('[persistent] could not delete a finished checkpoint:', err.message);
+      }
+      const timer = setTimeout(() => attempt(left - 1), 2000);
+      timer.unref();
+      lateDrops.set(file, timer);
+    }
+  };
+  attempt(30);
 }
 
 // Write before an operation can take effect and again after its outcome is known.
@@ -117,9 +140,11 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       const temp = file + '.' + randomUUID() + '.tmp';
       try {
         fs.writeFileSync(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600, flush: forceFlush });
-        fs.renameSync(temp, file);
+        whenUnlocked(() => fs.renameSync(temp, file));
+        clearTimeout(lateDrops.get(file)); // this file belongs to the current run again
+        lateDrops.delete(file);
       } finally {
-        if (fs.existsSync(temp)) fs.unlinkSync(temp);
+        try { fs.rmSync(temp, { force: true }); } catch {}
       }
     },
     status(stage, details = {}) {

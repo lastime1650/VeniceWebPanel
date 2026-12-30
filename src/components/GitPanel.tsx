@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   GitBranch,
   RefreshCw,
@@ -49,27 +49,48 @@ export const GitPanel: React.FC<GitPanelProps> = ({
     setTargetWs(defaultWorkspace);
   }, [defaultWorkspace]);
 
+  // An answer for a folder that is no longer the one shown is dropped
+  const wsRef = useRef(targetWs);
+  wsRef.current = targetWs;
+  const showStatus = (ws: string, st: DetailedGitStatus) => {
+    if (wsRef.current === ws) setStatus(st);
+  };
+  /** One Git action from a button: shows the new state, or says why it did not work. */
+  const act = async (work: (ws: string) => Promise<DetailedGitStatus>) => {
+    const ws = targetWs;
+    try {
+      showStatus(ws, await work(ws));
+      return true;
+    } catch (err: any) {
+      showToast(`Git 작업 실패: ${err.message}`, 'error');
+      return false;
+    }
+  };
+
   const loadStatus = useCallback(async () => {
     if (!targetWs) return;
     setLoading(true);
     try {
-      const st = await api.getDetailedGitStatus(targetWs);
-      setStatus(st);
+      showStatus(targetWs, await api.getDetailedGitStatus(targetWs));
     } catch (err: any) {
-      showToast(`Git 상태 조회 실패: ${err.message}`, 'error');
+      if (wsRef.current === targetWs) showToast(`Git 상태 조회 실패: ${err.message}`, 'error');
     } finally {
-      setLoading(false);
+      if (wsRef.current === targetWs) setLoading(false);
     }
   }, [targetWs]);
 
   useEffect(() => {
-    loadStatus();
+    // Nothing of the previous folder stays on screen: its buttons would act on this one
+    setStatus(null);
     setSelectedDiff(null);
+    loadStatus();
   }, [loadStatus]);
 
   const openDiff = async (filePath: string, staged: boolean) => {
     try {
-      const res = await api.getGitFileDiff(targetWs, filePath, staged);
+      const ws = targetWs;
+      const res = await api.getGitFileDiff(ws, filePath, staged);
+      if (wsRef.current !== ws) return;
       setSelectedDiff({ path: filePath, staged, diff: res.diff || '(변경 Diff 없음)' });
     } catch (err: any) {
       showToast(`Diff 조회 실패: ${err.message}`, 'error');
@@ -79,7 +100,9 @@ export const GitPanel: React.FC<GitPanelProps> = ({
   const handleAiCommitMsg = async () => {
     setGeneratingMsg(true);
     try {
-      const res = await api.generateAiCommitMessage(targetWs, modelId);
+      const ws = targetWs;
+      const res = await api.generateAiCommitMessage(ws, modelId);
+      if (wsRef.current !== ws) return;
       setCommitMsg(res.message);
       showToast('AI 커밋 메시지를 생성했습니다.', 'success');
     } catch (err: any) {
@@ -96,9 +119,11 @@ export const GitPanel: React.FC<GitPanelProps> = ({
       if ((status?.staged.length || 0) === 0 && ((status?.unstaged.length || 0) + (status?.untracked.length || 0)) > 0) {
         await api.stageGitFiles(targetWs, []);
       }
-      const res = await api.commitGitChanges(targetWs, commitMsg.trim());
-      setStatus(res.status);
-      setCommitMsg('');
+      const ws = targetWs;
+      const message = commitMsg;
+      const res = await api.commitGitChanges(ws, message.trim());
+      showStatus(ws, res.status);
+      setCommitMsg((prev) => (prev === message ? '' : prev));
       setSelectedDiff(null);
       onChanged?.();
       showToast('Git 커밋을 완료했습니다.', 'success');
@@ -120,7 +145,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
     setBusyAction('branch');
     try {
       const res = await api.checkoutGitBranch(targetWs, name, true);
-      setStatus(res.status);
+      showStatus(targetWs, res.status);
       onChanged?.();
       showToast(`"${name}" 브랜치로 전환했습니다.`, 'success');
     } catch (err: any) {
@@ -182,7 +207,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                 setBusyAction('branch');
                 try {
                   const res = await api.checkoutGitBranch(targetWs, br, false);
-                  setStatus(res.status);
+                  showStatus(targetWs, res.status);
                   onChanged?.();
                   showToast(`브랜치 "${br}" 전환 완료`, 'success');
                 } catch (err: any) {
@@ -206,7 +231,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   setBusyAction('pull');
                   try {
                     const r = await api.pullGitChanges(targetWs);
-                    setStatus(r.status);
+                    showStatus(targetWs, r.status);
                     onChanged?.();
                     showToast(r.output || 'Pull 완료', 'success');
                   } catch (err: any) {
@@ -226,7 +251,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   setBusyAction('push');
                   try {
                     const r = await api.pushGitChanges(targetWs);
-                    setStatus(r.status);
+                    showStatus(targetWs, r.status);
                     showToast(r.output || 'Push 완료', 'success');
                   } catch (err: any) {
                     showToast(`Push 실패: ${err.message}`, 'error');
@@ -247,7 +272,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                   try {
                     const action = (status.staged.length + status.unstaged.length + status.untracked.length) > 0 ? 'push' : 'pop';
                     const r = await api.stashGitChanges(targetWs, action);
-                    setStatus(r.status);
+                    showStatus(targetWs, r.status);
                     onChanged?.();
                     showToast(`git stash ${action} 완료`, 'info');
                   } catch (err: any) {
@@ -269,7 +294,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
       {!status?.isRepo ? (
         <div className="flex-1 flex flex-col items-center justify-center p-6 text-center text-xs text-slate-500">
           <GitBranch className="w-7 h-7 opacity-35 mb-2" />
-          선택한 작업 폴더는 Git 저장소가 아닙니다.
+          {status ? '선택한 작업 폴더는 Git 저장소가 아닙니다.' : loading ? 'Git 상태를 읽는 중...' : 'Git 상태를 읽지 못했습니다. 새로고침을 눌러 주세요.'}
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-2.5 space-y-3">
@@ -319,7 +344,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               {status.staged.length > 0 && (
                 <button
                   type="button"
-                  onClick={async () => setStatus(await api.unstageGitFiles(targetWs, []))}
+                  onClick={() => act((ws) => api.unstageGitFiles(ws, []))}
                   className="px-2 py-0.5 rounded-full text-[10px] text-slate-400 hover:text-white hover:bg-[#33353d]/45 cursor-pointer transition-colors"
                 >
                   전체 해제
@@ -345,7 +370,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={async () => setStatus(await api.unstageGitFiles(targetWs, [f.path]))}
+                      onClick={() => act((ws) => api.unstageGitFiles(ws, [f.path]))}
                       className="p-1 rounded-lg hover:bg-[#383a42]/45 text-slate-400 hover:text-white cursor-pointer"
                       title="Unstage"
                       aria-label="스테이징 해제"
@@ -365,7 +390,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
               {status.unstaged.length + status.untracked.length > 0 && (
                 <button
                   type="button"
-                  onClick={async () => setStatus(await api.stageGitFiles(targetWs, []))}
+                  onClick={() => act((ws) => api.stageGitFiles(ws, []))}
                   className="px-2 py-0.5 rounded-full text-[10px] text-indigo-300 hover:text-indigo-200 hover:bg-[#33353d]/45 cursor-pointer transition-colors"
                 >
                   + 전체 Stage
@@ -391,7 +416,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={async () => setStatus(await api.stageGitFiles(targetWs, [f.path]))}
+                      onClick={() => act((ws) => api.stageGitFiles(ws, [f.path]))}
                       className="p-1 rounded-lg hover:bg-emerald-500/20 text-emerald-300 cursor-pointer"
                       title="Stage"
                       aria-label="스테이징"
@@ -409,8 +434,7 @@ export const GitPanel: React.FC<GitPanelProps> = ({
                             danger: true,
                           });
                           if (!ok) return;
-                          setStatus(await api.discardGitFile(targetWs, f.path));
-                          onChanged?.();
+                          if (await act((ws) => api.discardGitFile(ws, f.path))) onChanged?.();
                         }}
                         className="p-1 rounded-lg hover:bg-rose-500/20 text-slate-500 hover:text-rose-300 cursor-pointer"
                         title="변경 폐기 (checkout --)"

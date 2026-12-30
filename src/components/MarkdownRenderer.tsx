@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { safeCopyText, useContextMenu } from './ContextMenu';
 import { extractFilenameFromUrl, type MediaPreviewItem } from './MediaViewer';
+import { ErrorBoundary } from './ErrorBoundary';
 import { HtmlSvgArtifact } from './visualizers/HtmlSvgArtifact';
 import { MermaidBlock } from './visualizers/MermaidBlock';
 import { ChartBlock } from './visualizers/ChartBlock';
@@ -633,9 +634,7 @@ export const MarkdownRenderer: React.FC<{
     }
   }, [content, citations, referencesOnly]);
 
-  return (
-    <div className={`ag-prose ${className}`}>
-      {segments.map((seg, idx) => {
+  const renderSegment = (seg: (typeof segments)[number], idx: number): React.ReactNode => {
         if (seg.kind === 'prose') {
           return <ProseHtmlBlock key={`p-${idx}`} html={seg.html} />;
         }
@@ -761,7 +760,24 @@ export const MarkdownRenderer: React.FC<{
             onOpenInCanvas={onOpenInCanvas}
           />
         );
-      })}
+  };
+
+  // A block the model wrote badly (chart, KPI, diagram) shows its source instead of taking the message down
+  return (
+    <div className={`ag-prose ${className}`}>
+      {segments.map((seg, idx) => (
+        <ErrorBoundary
+          key={idx}
+          resetKey={seg.kind === 'code' ? seg.text : seg}
+          fallback={
+            <pre className="my-3 p-3.5 rounded-xl border border-white/10 bg-[#0b0d13] overflow-x-auto text-[12px] font-mono whitespace-pre-wrap">
+              {seg.kind === 'code' ? seg.text : '(이 부분을 표시하지 못했습니다)'}
+            </pre>
+          }
+        >
+          {renderSegment(seg, idx)}
+        </ErrorBoundary>
+      ))}
     </div>
   );
 });

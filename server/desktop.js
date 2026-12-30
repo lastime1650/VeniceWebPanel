@@ -183,7 +183,9 @@ function parseKeyToVk(token) {
   return null;
 }
 
-function runPs(script, timeoutMs = 15_000) {
+const stoppable = new Set(); // AI actions that take long: the emergency stop ends them
+// `input` goes through stdin: a command line holds only about 32,000 characters.
+function runPs(script, timeoutMs = 15_000, { input, ai = false } = {}) {
   return new Promise((resolve, reject) => {
     const full = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $OutputEncoding = [System.Text.Encoding]::UTF8; ${script}`;
     const child = spawn(
@@ -191,8 +193,16 @@ function runPs(script, timeoutMs = 15_000) {
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', full],
       { windowsHide: true }
     );
+    if (input !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
     let stdout = '';
     let stderr = '';
+    let stopped = false;
+    const stop = () => { stopped = true; child.kill('SIGKILL'); };
+    if (ai) stoppable.add(stop);
+    child.once('close', () => stoppable.delete(stop));
     const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
@@ -200,14 +210,16 @@ function runPs(script, timeoutMs = 15_000) {
       reject(new Error(`Desktop command timed out (${timeoutMs}ms).`));
     }, timeoutMs);
 
-    child.stdout.on('data', (d) => (stdout += d.toString('utf8')));
-    child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
+    child.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
+    child.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
     child.on('error', (err) => {
       clearTimeout(timer);
+      stoppable.delete(stop);
       reject(err);
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (stopped) return reject(new Error('긴급 중지로 데스크톱 동작을 도중에 멈췄습니다. 일부만 실행됐을 수 있습니다.'));
       if (code !== 0 && stderr.trim() && !stdout.trim()) {
         return reject(new Error(stderr.trim().slice(0, 800)));
       }
@@ -260,6 +272,7 @@ class DesktopControlHub {
 
   setEmergencyStop(stopped) {
     this.emergencyStopped = Boolean(stopped);
+    if (this.emergencyStopped) for (const stop of [...stoppable]) stop();
     this._broadcast('state', this.getState());
     return this.getState();
   }
@@ -635,17 +648,17 @@ export async function desktopType({ text, pressEnter = false, actor = 'ai' }) {
   const str = String(text ?? '');
   if (!str && !pressEnter) throw new Error('Text is required.');
   const payload = pressEnter ? `${str}\n` : str;
-  const b64 = Buffer.from(payload, 'utf8').toString('base64');
 
   desktopHub.recordCursorAction({
     x: desktopHub.cursor.x,
     y: desktopHub.cursor.y,
     action: 'type',
-    label: `Type "${str.slice(0, 26)}${str.length > 26 ? '…' : ''}"`,
+    label: `Type (${str.length}자)`, // never the text: it may be a password
     actor,
   });
-  const script = `Add-Type -TypeDefinition @'\n${WIN32_CSHARP}\n'@; $txt = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')); [VeniceWin32]::TypeUnicode($txt)`;
-  await runPs(script, 15_000);
+  const script = `Add-Type -TypeDefinition @'\n${WIN32_CSHARP}\n'@; $txt = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd())); [VeniceWin32]::TypeUnicode($txt)`;
+  // One character takes about 16 ms
+  await runPs(script, 15_000 + payload.length * 30, { input: Buffer.from(payload, 'utf8').toString('base64'), ai: actor === 'ai' });
   return { ok: true, length: str.length, pressEnter: Boolean(pressEnter) };
 }
 
@@ -755,21 +768,24 @@ public static class VeniceWinEnum {
   }
 }
 
-export async function readDesktopClipboard() {
+export async function readDesktopClipboard({ actor = 'ai' } = {}) {
+  desktopHub.assertControlAllowed(actor);
   const res = await runPs(`$c = Get-Clipboard -Raw -ErrorAction SilentlyContinue; if ($null -eq $c) { '' } else { $c }`, 8_000);
   return { text: res.stdout };
 }
 
-export async function writeDesktopClipboard(text) {
-  const b64 = Buffer.from(String(text ?? ''), 'utf8').toString('base64');
+export async function writeDesktopClipboard(text, { actor = 'ai' } = {}) {
+  desktopHub.assertControlAllowed(actor);
   await runPs(
-    `$bytes = [Convert]::FromBase64String('${b64}'); $txt = [System.Text.Encoding]::UTF8.GetString($bytes); Set-Clipboard -Value $txt`,
-    8_000
+    `$bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd()); $txt = [System.Text.Encoding]::UTF8.GetString($bytes); Set-Clipboard -Value $txt`,
+    15_000,
+    { input: Buffer.from(String(text ?? ''), 'utf8').toString('base64') }
   );
   return { ok: true, length: String(text ?? '').length };
 }
 
-export async function openDesktopTarget(target) {
+export async function openDesktopTarget(target, { actor = 'ai' } = {}) {
+  desktopHub.assertControlAllowed(actor);
   const clean = String(target || '').trim();
   if (!clean) throw new Error('Target app, file path, or URL is required.');
   const b64 = Buffer.from(clean, 'utf8').toString('base64');

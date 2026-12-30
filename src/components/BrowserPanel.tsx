@@ -29,6 +29,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { api } from '../api';
+import { usePageShown } from '../liveEvents';
 import type {
   Attachment,
   BrowserCursorState,
@@ -180,8 +181,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   }, []);
 
   // Real-time CDP Screencast + AI Cursor SSE Subscription
+  const pageShown = usePageShown();
   useEffect(() => {
-    if (!liveSync) {
+    if (!liveSync || !pageShown) {
       setStreamConnected(false);
       setLiveFps(0);
       return;
@@ -324,7 +326,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       es.close();
       setStreamConnected(false);
     };
-  }, [liveSync]);
+  }, [liveSync, pageShown]);
 
   useEffect(() => {
     if (!liveSync) {

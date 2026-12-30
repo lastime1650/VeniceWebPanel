@@ -325,12 +325,10 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
-  retrieveVideo: (payload: { queue_id: string; model: string; prompt?: string; delete_media_on_completion?: boolean }) =>
-    requestJson<any>('/api/video/retrieve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
+  getMediaJobs: (kind: import('./types').MediaJob['kind']) =>
+    requestJson<{ jobs: import('./types').MediaJob[] }>(`/api/media-jobs?kind=${kind}`).then((d) => d.jobs),
+  dismissMediaJob: (id: string) =>
+    requestJson<{ ok: boolean }>(`/api/media-jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   // Audio & Music Studio
   generateTts: (payload: Record<string, any>) =>
@@ -361,12 +359,6 @@ export const api = {
     }),
   queueMusic: (payload: Record<string, any>) =>
     requestJson<{ queue_id: string; model: string }>('/api/music/queue', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    }),
-  retrieveMusic: (payload: { queue_id: string; model: string; prompt?: string }) =>
-    requestJson<any>('/api/music/retrieve', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -989,11 +981,14 @@ export async function streamChat(
     }
     if (dataLines.length > 0) {
       const raw = dataLines.join('\n');
+      let data: any;
       try {
-        onEvent(eventName, JSON.parse(raw));
+        data = JSON.parse(raw);
       } catch {
-        onEvent(eventName, { raw });
+        data = { raw };
       }
+      // Outside the try: an error thrown by the handler is not a parse error
+      onEvent(eventName, data);
     }
   };
 

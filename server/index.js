@@ -28,7 +28,8 @@ import {
   deleteGalleryItem,
   resolveApiKey,
 } from './config.js';
-import { DEFAULT_PERSISTENT_LIMITS } from './persistentStore.js';
+import { DEFAULT_PERSISTENT_LIMITS, pendingJobs } from './persistentStore.js';
+import { reloadMemory } from './rtMind.js';
 import {
   fetchModels,
   fetchImageStyles,
@@ -36,7 +37,6 @@ import {
   fetchRateLimits,
   venicePostJson,
   venicePostBinary,
-  venicePostMixed,
   detectImageExt,
   saveMediaBuffer,
   parseDocumentBuffer,
@@ -61,10 +61,13 @@ import {memoryAnnotations,memoryFeedback} from './memoryStore.js';
 import {vectorStatus} from './memorySemantic.js';
 import {archiveSession,hybridArchive,restoreSession,autoArchive,removeArchive,copyArchive,briefArchive,scheduleBrief} from './conversationArchive.js';
 import { suggestNext, suggestEnabled } from './suggestNext.js';
+import { forgetTurns } from './turnWire.js';
 import { runChatOrAgentStream, abortRun, resolveApproval, estimateRequestContext } from './agent.js';
 import { idleLimit, untilAborted } from './runGuard.js';
 import {
   beginExternalRun,
+  adoptRestoredSessions,
+  anySessionBusy,
   bootstrapRegistry,
   recoverAfterRestart,
   flushRuntimeState,
@@ -77,6 +80,7 @@ import {
   isRuntimeRunning,
   isSessionBusy,
   overlayLiveTurn,
+  isSessionDeleted,
   noteSessionDeleted,
   noteSessionSaved,
   renameSession,
@@ -109,7 +113,8 @@ import {
   readSkillByIdentifier,
   migrateLegacyGlobalMemory,
 } from './memory.js';
-import { listCheckpointsSummary, rollbackCheckpoint } from './checkpoints.js';
+import { listCheckpointsSummary, recoverCheckpoints, rollbackCheckpoint, unfinishedCheckpoints } from './checkpoints.js';
+import { checkMediaJob, dismissMediaJob, listMediaJobs, resumeMediaJobs, trackMediaJob } from './mediaJobs.js';
 import { processManager, backgroundStopNotice } from './processes.js';
 import { mcpHub } from './mcp.js';
 import { knowledgeVault } from './vault.js';
@@ -201,9 +206,6 @@ const upload = multer({
 
 // Serve saved local media
 app.use('/media', express.static(MEDIA_DIR));
-
-// Remember video/music queue download_urls (needed for VPS / Grok Imagine Private models)
-const queueDownloadUrls = new Map();
 
 function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -426,6 +428,7 @@ app.post('/api/sessions', asyncRoute(async (req, res) => {
     const stored = idx >= 0 ? sessions[idx] : null;
     previousTitle = stored?.title;
     isNew = !stored;
+    if (!stored && isSessionDeleted(session.id)) throw Object.assign(Error('삭제된 세션이라 저장하지 않았습니다.'), { status: 410 });
     if(stored&&(stored.memoryRev||0)!==(session.memoryRev||0))
       throw Object.assign(Error('보관 상태가 바뀌었습니다. 세션을 다시 불러오세요.'),{status:409});
     const next = { ...session, updatedAt: new Date().toISOString() };
@@ -436,6 +439,12 @@ app.post('/api/sessions', asyncRoute(async (req, res) => {
         if (stored[k] === undefined) delete next[k];
         else next[k] = stored[k];
       }
+    }
+    // A rename made after the revision this copy is based on wins over the title in the copy
+    delete next.titleRev;
+    if (stored?.titleRev) {
+      next.titleRev = stored.titleRev;
+      if ((clientRev ?? 0) < stored.titleRev) next.title = stored.title;
     }
     delete next.archive;
     // Server-owned: the cost of compaction summaries (conversationArchive.js attachBrief)
@@ -606,6 +615,7 @@ app.delete('/api/sessions/:id', asyncRoute(async (req, res) => {
     if (idx >= 0) sessions.splice(idx, 1);
   });
   removeArchive(req.params.id);
+  forgetTurns(req.params.id);
   res.json({ ok: true });
 }));
 
@@ -623,6 +633,17 @@ app.get('/api/runtime/events', (req, res) => {
   res.flushHeaders?.();
   // `client` = the page's id, so the page streaming a turn is not sent snapshots of that same turn
   subscribeRuntimeEvents(res, req.query.client ? String(req.query.client) : null);
+  // `with=processes,schedules`: the same connection also carries those lists. Browsers allow six HTTP/1.1
+  // connections per server for all tabs together, so a page keeps one permanent stream instead of three.
+  const extra = String(req.query.with || '').split(',');
+  const send = (event, data) => {
+    if (res.writableEnded || res.destroyed) return;
+    try { res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); } catch {}
+  };
+  const unsubs = [];
+  if (extra.includes('processes')) unsubs.push(processManager.subscribe((event, data) => send(`proc_${event}`, data)));
+  if (extra.includes('schedules')) unsubs.push(automationScheduler.subscribe(send));
+  res.on('close', () => { for (const unsub of unsubs) unsub(); });
 });
 
 app.get('/api/runtime/state', (_req, res) => {
@@ -1173,7 +1194,7 @@ app.post('/api/browser/downloads/cancel', asyncRoute(async (req, res) => {
 
 // Ad blocking: on/off, or exempt / re-include the current (or a given) site. Saved in settings.
 app.post('/api/browser/adblock', asyncRoute(async (req, res) => {
-  const cur = loadSettings();
+  await saveSettings((cur) => {
   const patchSet = {};
   if (typeof req.body?.enabled === 'boolean') patchSet.browserAdblock = req.body.enabled;
   if (req.body?.site) {
@@ -1183,7 +1204,8 @@ app.post('/api/browser/adblock', asyncRoute(async (req, res) => {
     else allow.delete(site);
     patchSet.browserAdblockAllow = [...allow];
   }
-  if (Object.keys(patchSet).length) await saveSettings(patchSet);
+  return patchSet;
+  });
   const next = loadSettings();
   res.json(browserManager.setAdblock({ enabled: next.browserAdblock !== false, allowSites: next.browserAdblockAllow || [] }));
 }));
@@ -1561,7 +1583,7 @@ app.post('/api/processes/:id/stop', asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/processes/:id/restart', asyncRoute(async (req, res) => {
-  res.json({ process: processManager.restart(req.params.id) });
+  res.json({ process: await processManager.restart(req.params.id) });
 }));
 
 app.delete('/api/processes/:id', (req, res) => {
@@ -1741,15 +1763,15 @@ app.get('/api/desktop/windows', asyncRoute(async (_req, res) => {
 }));
 
 app.get('/api/desktop/clipboard', asyncRoute(async (_req, res) => {
-  res.json(await readDesktopClipboard());
+  res.json(await readDesktopClipboard({ actor: 'user' }));
 }));
 
 app.post('/api/desktop/clipboard', asyncRoute(async (req, res) => {
-  res.json(await writeDesktopClipboard(req.body?.text ?? ''));
+  res.json(await writeDesktopClipboard(req.body?.text ?? '', { actor: 'user' }));
 }));
 
 app.post('/api/desktop/open', asyncRoute(async (req, res) => {
-  res.json(await openDesktopTarget(req.body?.target));
+  res.json(await openDesktopTarget(req.body?.target, { actor: 'user' }));
 }));
 
 // =========================================================================
@@ -1981,15 +2003,36 @@ app.post('/api/notifications/test', asyncRoute(async (req, res) => {
 app.get('/api/backup/export', asyncRoute(async (req, res) => {
   const includeSecrets = req.query.includeSecrets === '1' || req.query.includeSecrets === 'true';
   const zip = await createBackupZip({ includeSecrets });
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', `attachment; filename="${zip.filename}"`);
-  res.send(zip.buffer);
+  res.download(zip.path, zip.filename, (err) => {
+    zip.cleanup();
+    if (err && !res.headersSent) res.status(500).json({ error: err.message });
+  });
 }));
 
-app.post('/api/backup/restore', upload.single('file'), asyncRoute(async (req, res) => {
+// To disk, not memory: a backup grows with the conversations and the 60 MB limit above made large ones unusable
+const backupUpload = multer({
+  storage: multer.diskStorage({ destination: os.tmpdir(), filename: (_req, _file, cb) => cb(null, `venice-upload-${crypto.randomUUID()}.zip`) }),
+  limits: { fileSize: 16 * 1024 ** 3 },
+});
+let restoring = false;
+app.post('/api/backup/restore', backupUpload.single('file'), asyncRoute(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'ZIP 백업 파일을 선택해 주세요.' });
-  const result = await restoreBackupZip(req.file.buffer);
-  res.json(result);
+  let mine = false;
+  try {
+    if (restoring || anySessionBusy() || automationScheduler.runningJobs.size > 0) {
+      return res.status(409).json({ error: '실행 중이거나 대기 중인 작업이 있습니다. 모두 끝난 뒤 복원해 주세요.' });
+    }
+    restoring = mine = true;
+    const result = await restoreBackupZip(req.file.path);
+    automationScheduler.reload();
+    mcpHub.reload();
+    reloadMemory();
+    adoptRestoredSessions();
+    res.json(result);
+  } finally {
+    if (mine) restoring = false;
+    fs.promises.rm(req.file.path, { force: true }).catch(() => {});
+  }
 }));
 
 // =========================================================================
@@ -2168,6 +2211,28 @@ app.post('/api/image/remove-bg', asyncRoute(async (req, res) => {
 // =========================================================================
 // VIDEO STUDIO (Quote / Queue / Retrieve / Complete)
 // =========================================================================
+// From here on the server fetches the result itself (mediaJobs.js). The order is paid at this point: a failed
+// note must not turn into an error answer that makes the user order again.
+async function followOrder(kind, resp, body) {
+  if (!resp?.queue_id) return;
+  await trackMediaJob({ kind, queue_id: resp.queue_id, model: resp.model || body.model, prompt: body.prompt, download_url: resp.download_url })
+    .catch((err) => console.error(`[media] could not note ${kind} order ${resp.queue_id}:`, err.message));
+}
+app.get('/api/media-jobs', (req, res) => {
+  res.json({ jobs: listMediaJobs(req.query.kind ? String(req.query.kind) : '') });
+});
+app.delete('/api/media-jobs/:id', asyncRoute(async (req, res) => {
+  await dismissMediaJob(req.params.id);
+  res.json({ ok: true });
+}));
+// Pages from before /api/media-jobs still ask here
+const retrieveOrder = (kind) => asyncRoute(async (req, res) => {
+  const { queue_id, model, prompt } = req.body || {};
+  if (!queue_id) return res.status(400).json({ error: 'queue_id is required.' });
+  if (!listMediaJobs(kind).some((j) => j.queue_id === queue_id)) await trackMediaJob({ kind, queue_id, model, prompt });
+  res.json(await checkMediaJob(queue_id));
+});
+
 app.post('/api/video/quote', asyncRoute(async (req, res) => {
   const resp = await venicePostJson('/video/quote', req.body, { auth: false });
   res.json(resp);
@@ -2179,57 +2244,11 @@ app.post('/api/video/queue', asyncRoute(async (req, res) => {
     if (body[k] === '' || body[k] === null || body[k] === undefined) delete body[k];
   }
   const resp = await venicePostJson('/video/queue', body);
-  if (resp.queue_id && resp.download_url) {
-    queueDownloadUrls.set(resp.queue_id, resp.download_url);
-  }
+  await followOrder('video', resp, body);
   res.json(resp);
 }));
 
-app.post('/api/video/retrieve', asyncRoute(async (req, res) => {
-  const { queue_id, model, prompt, delete_media_on_completion = true } = req.body;
-  const result = await venicePostMixed('/video/retrieve', {
-    queue_id,
-    model,
-    delete_media_on_completion: false,
-  });
-
-  if (result.kind === 'binary') {
-    const entry = await saveMediaBuffer('video', result.buffer, 'mp4', {
-      action: 'video',
-      model,
-      prompt: prompt || '',
-      queue_id,
-    });
-    if (delete_media_on_completion) {
-      venicePostJson('/video/complete', { queue_id, model }).catch(() => {});
-    }
-    return res.json({ status: 'COMPLETED', item: entry });
-  }
-
-  const data = result.data || {};
-  if (data.status === 'COMPLETED') {
-    const dlUrl = data.download_url || data.url || queueDownloadUrls.get(queue_id);
-    if (dlUrl) {
-      const dlRes = await fetch(dlUrl);
-      if (dlRes.ok) {
-        const buf = Buffer.from(await dlRes.arrayBuffer());
-        const entry = await saveMediaBuffer('video', buf, 'mp4', {
-          action: 'video',
-          model,
-          prompt: prompt || '',
-          queue_id,
-        });
-        if (delete_media_on_completion) {
-          venicePostJson('/video/complete', { queue_id, model }).catch(() => {});
-        }
-        queueDownloadUrls.delete(queue_id);
-        return res.json({ status: 'COMPLETED', item: entry });
-      }
-      return res.json({ status: 'COMPLETED', download_url: dlUrl });
-    }
-  }
-  res.json(data);
-}));
+app.post('/api/video/retrieve', retrieveOrder('video'));
 
 // =========================================================================
 // AUDIO & MUSIC STUDIO (TTS / ASR / Voice Clone / Music)
@@ -2288,61 +2307,11 @@ app.post('/api/music/queue', asyncRoute(async (req, res) => {
     if (body[k] === '' || body[k] === null || body[k] === undefined) delete body[k];
   }
   const resp = await venicePostJson('/audio/queue', body);
+  await followOrder('music', resp, body);
   res.json(resp);
 }));
 
-function detectAudioExt(contentType = '', url = '') {
-  const ct = contentType.toLowerCase();
-  if (ct.includes('flac') || url.toLowerCase().includes('.flac')) return 'flac';
-  if (ct.includes('wav') || url.toLowerCase().includes('.wav')) return 'wav';
-  if (ct.includes('ogg') || ct.includes('opus') || url.toLowerCase().includes('.ogg')) return 'ogg';
-  if (ct.includes('aac') || url.toLowerCase().includes('.aac')) return 'aac';
-  return 'mp3';
-}
-
-app.post('/api/music/retrieve', asyncRoute(async (req, res) => {
-  const { queue_id, model, prompt, delete_media_on_completion = true } = req.body;
-  const result = await venicePostMixed('/audio/retrieve', {
-    queue_id,
-    model,
-    delete_media_on_completion: false,
-  });
-
-  if (result.kind === 'binary') {
-    const ext = detectAudioExt(result.contentType);
-    const entry = await saveMediaBuffer('audio', result.buffer, ext, {
-      action: 'music',
-      model,
-      prompt: prompt || '',
-      queue_id,
-    });
-    if (delete_media_on_completion) {
-      venicePostJson('/audio/complete', { queue_id, model }).catch(() => {});
-    }
-    return res.json({ status: 'COMPLETED', item: entry });
-  }
-
-  const data = result.data || {};
-  if (data.status === 'COMPLETED' && (data.download_url || data.url)) {
-    const dlUrl = data.download_url || data.url;
-    const dlRes = await fetch(dlUrl);
-    if (dlRes.ok) {
-      const buf = Buffer.from(await dlRes.arrayBuffer());
-      const ext = detectAudioExt(dlRes.headers.get('content-type') || '', dlUrl);
-      const entry = await saveMediaBuffer('audio', buf, ext, {
-        action: 'music',
-        model,
-        prompt: prompt || '',
-        queue_id,
-      });
-      if (delete_media_on_completion) {
-        venicePostJson('/audio/complete', { queue_id, model }).catch(() => {});
-      }
-      return res.json({ status: 'COMPLETED', item: entry });
-    }
-  }
-  res.json(data);
-}));
+app.post('/api/music/retrieve', retrieveOrder('music'));
 
 // =========================================================================
 // LOCAL MEDIA GALLERY
@@ -2418,7 +2387,12 @@ if (fs.existsSync(DIST_DIR)) {
 app.use((err, _req, res, _next) => {
   const status = err.status || 500;
   console.error(`[server] ${status}:`, err.message);
-  if (res.headersSent) return;
+  if (res.headersSent) {
+    // An answer that already started must still end, or the page waits for it forever
+    if (res.writableEnded || res.destroyed) return;
+    if (!String(res.getHeader('Content-Type') || '').startsWith('text/event-stream')) return res.destroy();
+    return res.end(`event: error\ndata: ${JSON.stringify({ message: err.message || 'Internal Server Error' })}\n\n`);
+  }
   res.status(status).json({ error: err.message || 'Internal Server Error' });
 });
 
@@ -2505,7 +2479,13 @@ const server = app.listen(PORT, HOST, () => {
   try {
     const imported = bootstrapRegistry();
     // Restores saved queues, resumes Persistent turns and marks every other cut turn interrupted
-    recoverAfterRestart().catch(err => console.error('[runtime] restart recovery failed', err.message));
+    const cutCheckpoints = unfinishedCheckpoints();
+    recoverAfterRestart()
+      .catch(err => console.error('[runtime] restart recovery failed', err.message))
+      // Persistent turns that go on keep their own checkpoint; what any other cut turn changed stays undoable
+      .then(() => recoverCheckpoints(cutCheckpoints, new Set(pendingJobs().map(j => j.state?.pendingCheckpoint?.id))))
+      .then(n => { if (n) console.log(`  ✦ ${n} checkpoint(s) of interrupted turns saved for undo`); })
+      .catch(err => console.error('[checkpoints] recovery failed', err.message));
     if (imported) console.log(`  ✦ Session registry: imported ${imported} existing session(s) into the ledger`);
   } catch (err) {
     console.error('[runtime] registry bootstrap failed:', err.message);
@@ -2590,6 +2570,7 @@ automationScheduler.setExecutor(async (job, runId, ctx = {}) => {
   return res;
 });
 automationScheduler.start();
+resumeMediaJobs();
 
 // Wire optional Telegram Bot remote command bridge
 telegramBridge.setExecutor(async (prompt) => {
@@ -2626,5 +2607,9 @@ const gracefulShutdown = async () => {
 };
 // Large browser uploads from the phone can take longer than Node's default 5-minute request limit.
 server.requestTimeout = 0;
+// One forgotten promise must not end every running turn: record it and go on
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] unhandled rejection:', reason?.stack || reason);
+});
 process.on('SIGINT', gracefulShutdown);
 process.on('SIGTERM', gracefulShutdown);

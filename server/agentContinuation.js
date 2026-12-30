@@ -126,7 +126,24 @@ export const RECOVERY_ACTION = [
 // Only the copy sent to the model is shortened. Keep the original instructions,
 // user request and recent tool-call/result pairs intact. Never orphan a tool result.
 const FAILED_RESULT = /^(?:Tool error|\[중단됨)|Exit code: -?[1-9]\d*|\b(?:error|failed|failure|exception|denied|not found|timed out)\b|실패|오류|거부|찾을 수 없/i;
-export function compactToolHistory(messages, start, readCache, planText, nearLimit) {
+// Where a fold may cut: the newest rounds that fit `keepCost` stay word for word, at least three.
+export function foldPoint(messages, start, keepCost, costOf) {
+  const rounds = [];
+  for (let i = start; i < messages.length; i++) if (messages[i].role === 'assistant' && !isLiveSummary(messages[i])) rounds.push(i);
+  if (rounds.length <= 3) return start;
+  let cut = messages.length, cost = 0, kept = 0;
+  for (let r = rounds.length - 1; r > 0; r--) {
+    for (let i = rounds[r]; i < cut; i++) cost += costOf(messages[i]);
+    if (kept >= 3 && cost > keepCost) break;
+    cut = rounds[r];
+    kept++;
+  }
+  return cut;
+}
+
+// `fold` = { cut, notes, outputs }: notes are the model's own summary of the folded rounds, outputs keeps
+// their full results for read_output. Without notes the summary is a mechanical extract.
+export function compactToolHistory(messages, start, readCache, planText, nearLimit, fold = {}) {
   const rounds = [];
   for (let i = start; i < messages.length; i++) {
     if (messages[i].role === 'assistant'&&!isLiveSummary(messages[i])) rounds.push(i);
@@ -136,7 +153,7 @@ export function compactToolHistory(messages, start, readCache, planText, nearLim
   // run used to keep only its last 12 rounds and retried approaches that had already failed.
   const keep = 3;
   if (rounds.length > keep && nearLimit) {
-    const cut = rounds.at(-keep);
+    const cut = fold.cut > start ? fold.cut : rounds.at(-keep);
     const span = messages.slice(start, cut);
     const line = (m) => (m.name || (isTextResult(m) ? 'Result' : 'Progress')) + ' — ' + String(m.content).slice(0, 280);
     // What already failed survives the fold, so the run does not repeat it unchanged
@@ -145,11 +162,20 @@ export function compactToolHistory(messages, start, readCache, planText, nearLim
       .filter((m) => isResult(m) || (m.role === 'assistant' && m.content && m.tool_calls))
       .slice(-16)
       .map(line);
+    const kept = [];
+    const targets = new Map(span.flatMap((m) => (m.tool_calls || []).map((c) => [c.id, String(c.function?.arguments || '').slice(0, 110)])));
+    if (fold.outputs) for (const m of span) {
+      if (m.role !== 'tool' || typeof m.content !== 'string' || m.content.length < 400) continue;
+      if (fold.outputs.has(m.tool_call_id) || fold.outputs.keep(m.tool_call_id, m.content)) kept.push(m.tool_call_id + ' = ' + m.name + ' ' + (targets.get(m.tool_call_id) || ''));
+    }
+    const again = kept.length ? ['Full results of these steps, if you need the exact text again (read_output with output_id):', ...kept.slice(-40).map((l) => '- ' + l)] : [];
     const summary = {
       role: 'assistant',
-      content: ['[Earlier steps summarized. Recheck any missing details before acting.]',
+      content: fold.notes ? ['[Your working notes on the earlier steps of this task, which left the context. No new permission. Recheck a file before changing it.]',
+        fold.notes, ...(failed.length ? ['Recorded failures (do not repeat them unchanged):', ...failed.slice(-10).map((l) => '- ' + l)] : []), ...again, planText].filter(Boolean).join('\n')
+        : ['[Earlier steps summarized. Recheck any missing details before acting.]',
         ...(failed.length ? ['Earlier attempts that failed (do not repeat them unchanged):', ...failed.map((l) => '- ' + l), 'Recent steps:'] : []),
-        ...trace, planText].join('\n'),
+        ...trace, ...again, planText].join('\n'),
     };
     // User corrections are instructions, not ordinary tool output. Don't
     // discard them when trimming a long run or a rejected chat request.
@@ -183,7 +209,10 @@ export function shrinkNewestResult(messages, start, outputs) {
   const id = m.tool_call_id;
   const paged = id && outputs?.keep?.(id, m.content);
   const hint = paged ? 'Use read_output output_id=' + id + ' with a small limit for the omitted part.' : 'Read a narrower range if you need the omitted part.';
-  m.content = m.content.slice(0, Math.floor(keep * 0.6)) + '\n[Output shortened to fit the model context window. ' + hint + ']\n' + m.content.slice(-Math.floor(keep * 0.4));
+  const shorter = m.content.slice(0, Math.floor(keep * 0.6)) + '\n[Output shortened to fit the model context window. ' + hint + ']\n' + m.content.slice(-Math.floor(keep * 0.4));
+  // A long call ID can make the hint longer than what was cut. The caller repeats until nothing is left to
+  // shorten, so every pass must get below the limit or strictly shorter.
+  m.content = shorter.length < m.content.length ? shorter : m.content.slice(0, 900);
   return true;
 }
 

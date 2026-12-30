@@ -651,6 +651,19 @@ export interface BackgroundProcessInfo {
   logs?: Array<{ time: string; stream: 'stdout' | 'stderr'; text: string }>;
 }
 
+/** A paid video or music order the server follows until its file is in the gallery */
+export interface MediaJob {
+  queue_id: string;
+  kind: 'video' | 'music';
+  model: string;
+  prompt: string;
+  status: string;
+  elapsed?: number;
+  eta?: number;
+  error?: string;
+  createdAt: string;
+}
+
 export interface McpServerInfo {
   id: string;
   name: string;
@@ -662,7 +675,7 @@ export interface McpServerInfo {
   env?: Record<string, string>;
   url?: string;
   headers?: Record<string, string>;
-  status: 'connected' | 'disconnected' | 'error';
+  status: 'connected' | 'connecting' | 'disconnected' | 'error';
   error?: string;
   tools: Array<{ name: string; agentToolName: string; description: string }>;
 }

@@ -78,7 +78,13 @@ export function parseChartSpec(rawCode: string): { spec: NormalizedChartSpec | n
     }
 
     const type = normalizeChartType(parsed.type || parsed.chartType);
-    const title = parsed.title || parsed.options?.plugins?.title?.text || undefined;
+    // Chart.js also allows a list of lines. Anything else (such as a { text } object) cannot be shown as it is.
+    const rawTitle = parsed.title?.text ?? parsed.title ?? parsed.options?.plugins?.title?.text;
+    const title = Array.isArray(rawTitle)
+      ? rawTitle.filter((t) => typeof t === 'string').join(' ') || undefined
+      : typeof rawTitle === 'string' || typeof rawTitle === 'number'
+      ? String(rawTitle) || undefined
+      : undefined;
 
     // Format B: Standard Chart.js { type, data: { labels, datasets }, options }
     if (parsed.data && !Array.isArray(parsed.data) && Array.isArray(parsed.data.datasets)) {

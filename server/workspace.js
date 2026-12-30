@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
+import vm from 'node:vm';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createTwoFilesPatch } from 'diff';
@@ -467,32 +468,53 @@ export async function workspacePage(root, kind, args, signal) {
     try{regex=new RegExp(args.pattern,'i')}
     catch{regex=new RegExp(args.pattern.replace(/[.*+?^$(){}|[\]\\]/g,'\\$&'),'i')}
   }
+  // The pattern comes from the model. One with nested repeats can take minutes on a single line, and that would
+  // stop the whole server, so each batch of lines gets a time limit.
+  const matchBatch=lines=>{
+    try{return vm.runInNewContext('find()',{find:()=>{
+      const hits=[];
+      for(let i=0;i<lines.length;i++){const m=regex.exec(lines[i]);if(m)hits.push([i,m.index])}
+      return hits;
+    }},{timeout:2000})}
+    catch(e){
+      if(e.code==='ERR_SCRIPT_EXECUTION_TIMEOUT')throw Object.assign(Error('This search pattern takes too long to match. Use a simpler pattern without nested repeats such as (a+)+.'),{slowPattern:true});
+      throw e;
+    }
+  };
   async function scan(p){
     let stream,lines;
     try{
       const s=await fsp.stat(p);
       if(!s.isFile()||s.size>64*1024*1024){skip(p,'not a regular file or over 64 MiB');return}
-      const matchLine=(line,n)=>{
-        if(line.includes('\0')){skip(p,'binary');return false}
-        const match=regex.exec(line);
-        if(!match)return true;
-        const start=Math.max(0,match.index-105);
-        const text=(start?'…':'')+line.slice(start,start+300)+(line.length>start+300?'…':'');
-        push(rel(p)+':'+n+': '+text);
-        return !more;
+      // `before` = lines of the file ahead of this batch. False = stop reading this file.
+      const matchLines=(lines,before)=>{
+        const nul=lines.findIndex(l=>l.includes('\0'));
+        for(const [i,index] of matchBatch(nul<0?lines:lines.slice(0,nul))){
+          const line=lines[i],start=Math.max(0,index-105);
+          const text=(start?'…':'')+line.slice(start,start+300)+(line.length>start+300?'…':'');
+          push(rel(p)+':'+(before+i+1)+': '+text);
+          if(more)return false;
+        }
+        if(nul>=0){skip(p,'binary');return false}
+        return true;
       };
       if(s.size<=MAX_READ_BYTES){
         const content=await fsp.readFile(p,'utf8');
         if(content.includes('\0')){skip(p,'binary');return}
-        let n=0;
-        for(const line of content.split(/\r?\n/))if(!matchLine(line,++n))break;
+        matchLines(content.split(/\r?\n/),0);
       }else{
         stream=fs.createReadStream(p,{encoding:'utf8',signal});
         lines=createInterface({input:stream,crlfDelay:Infinity});
-        let n=0;
-        for await(const line of lines)if(!matchLine(line,++n))break;
+        let before=0,batch=[],size=0,go=true;
+        for await(const line of lines){
+          batch.push(line);size+=line.length;
+          if(batch.length<5000&&size<MAX_READ_BYTES)continue;
+          if(!(go=matchLines(batch,before)))break;
+          before+=batch.length;batch=[];size=0;
+        }
+        if(go&&batch.length)matchLines(batch,before);
       }
-    }catch(e){signal?.throwIfAborted();skip(p,e.code||'unreadable')}
+    }catch(e){signal?.throwIfAborted();if(e.slowPattern)throw e;skip(p,e.code||'unreadable')}
     finally{lines?.close();stream?.destroy()}
   }
   async function walk(p,n){
@@ -532,7 +554,12 @@ export function runPowerShellCommand(command, cwd, { timeoutMs = 90_000, signal,
       resolve({ exitCode: -1, stdout: '', stderr: 'Cancelled before launch.', timedOut: false, aborted: true });
       return;
     }
-    const workingDir = cwd && fs.existsSync(cwd) ? cwd : process.cwd();
+    // Never fall back to the server's own folder: a relative delete or build would hit Venice Studio itself
+    if (cwd && !fs.existsSync(cwd)) {
+      resolve({ exitCode: -1, stdout: '', stderr: `작업 폴더를 찾을 수 없어 실행하지 않았습니다: ${cwd}`, timedOut: false });
+      return;
+    }
+    const workingDir = cwd || process.cwd();
     const wrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n${command}`;
     const encoded = Buffer.from(wrapped, 'utf16le').toString('base64');
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
@@ -632,16 +659,28 @@ function runGit(args, cwd) {
     child.once('close', (code) => { clearTimeout(timer); resolve(code === 0 ? out : null); });
   });
 }
+/** `git status --porcelain=v1 -b -z` (or --short): names come unquoted, and a rename carries its old name separately. */
+export function parseGitStatusZ(out) {
+  const parts = String(out || '').split('\0');
+  const head = parts[0]?.startsWith('## ') ? parts.shift().slice(3).trim() : '';
+  const entries = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i].length < 4) continue;
+    const entry = { x: parts[i][0], y: parts[i][1], path: parts[i].slice(3) };
+    if (/[RC]/.test(entry.x + entry.y)) entry.from = parts[++i];
+    entries.push(entry);
+  }
+  return { head, entries };
+}
 async function readGitStatus(workspaceRoot) {
   const cwd = path.resolve(workspaceRoot || process.cwd());
   // A missing folder is not a repository (never fall back to the server's own folder).
-  const out = fs.existsSync(cwd) ? await runGit(['status', '--short', '--branch'], cwd) : null;
+  const out = fs.existsSync(cwd) ? await runGit(['status', '--porcelain=v1', '--branch', '-z'], cwd) : null;
   if (out == null) return { isRepo: false, branch: null, files: [] };
-  const lines = out.split(/\r?\n/).filter((l) => l.trim().length > 0);
-  const head = lines[0]?.startsWith('## ') ? lines.shift().slice(3).trim() : '';
+  const { head, entries } = parseGitStatusZ(out);
   const branch = /^(?:No commits yet on|Initial commit on)\s+(.+)$/.exec(head)?.[1]
     || (/^HEAD\b/.test(head) ? 'HEAD' : head.split('...')[0].split(' ')[0]) || 'HEAD';
-  const files = lines.map((line) => ({ code: line.slice(0, 2).trim(), path: line.slice(3).trim() }));
+  const files = entries.map((e) => ({ code: (e.x + e.y).trim(), path: e.path }));
   return { isRepo: true, branch, files };
 }
 // `maxAgeMs` reuses a recent result for the same folder (the agent passes 5 s when it

@@ -20,6 +20,9 @@ export class MicRecorder {
   private chunks: Float32Array[] = [];
   private recording = false;
   private ready: Promise<void> | null = null;
+  private module: Promise<void> | null = null;
+  private idle = 0;
+  private opens = 0;
   /** 최근 프레임 RMS (0~1) */
   level = 0;
   onLevel?: (rms: number) => void;
@@ -34,15 +37,27 @@ export class MicRecorder {
     return this.ctx.sampleRate;
   }
 
-  async open() {
-    if (this.ready) return this.ready;
-    this.ready = (async () => {
+  private addModule() {
+    if (!this.module) {
       const url = URL.createObjectURL(new Blob([WORKLET], { type: 'application/javascript' }));
-      await this.ctx.audioWorklet.addModule(url);
-      URL.revokeObjectURL(url);
-      this.stream = await navigator.mediaDevices.getUserMedia({
+      this.module = this.ctx.audioWorklet.addModule(url).finally(() => URL.revokeObjectURL(url));
+      this.module.catch(() => { this.module = null; });
+    }
+    return this.module;
+  }
+
+  async open() {
+    window.clearTimeout(this.idle);
+    if (this.ready) return this.ready;
+    const mine = ++this.opens;
+    const opening = (async () => {
+      await this.addModule();
+      const stream = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
       });
+      // 권한 창이 떠 있는 사이 닫혔으면 마이크를 켜 두지 않음
+      if (mine !== this.opens) { stream.getTracks().forEach((t) => t.stop()); throw new Error('마이크 열기가 취소됐어요.'); }
+      this.stream = stream;
       this.source = this.ctx.createMediaStreamSource(this.stream);
       this.node = new AudioWorkletNode(this.ctx, 'mic-tap');
       this.node.port.onmessage = (e: MessageEvent<Float32Array>) => {
@@ -60,7 +75,10 @@ export class MicRecorder {
       mute.gain.value = 0;
       this.node.connect(mute).connect(this.ctx.destination);
     })();
-    return this.ready;
+    this.ready = opening;
+    // 실패(권한 거부 등)를 기억해 두지 않음 → 권한을 허용한 뒤 다시 누르면 열림
+    opening.catch(() => { if (this.ready === opening) this.close(); });
+    return opening;
   }
 
   async start() {
@@ -82,11 +100,23 @@ export class MicRecorder {
     return { wav: encodeWav(down, 16000), seconds: down.length / 16000 };
   }
 
+  /** 한동안 안 쓰면 마이크를 끔 (누르고 말하기 — 바로 다시 누를 수 있으므로 조금 뒤에) */
+  closeLater(ms = 20000) {
+    window.clearTimeout(this.idle);
+    this.idle = window.setTimeout(() => { if (!this.recording && !this.onFrame) this.close(); }, ms);
+  }
+
   close() {
+    window.clearTimeout(this.idle);
+    this.opens++;
     this.recording = false;
+    this.level = 0;
     this.stream?.getTracks().forEach((t) => t.stop());
     this.node?.disconnect();
     this.source?.disconnect();
+    this.stream = null;
+    this.node = null;
+    this.source = null;
     this.ready = null;
   }
 }

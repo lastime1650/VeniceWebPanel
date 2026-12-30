@@ -647,7 +647,14 @@ class HybridBrowserManager {
     } catch {}
   }
 
-  async _ensureScreencast(forceReattach = false) {
+  // One at a time: two at once would start two casts, and only the last one could be stopped again
+  _ensureScreencast(forceReattach = false) {
+    const run = (this.screencastQueue || Promise.resolve()).then(() => this._attachScreencast(forceReattach));
+    this.screencastQueue = run.catch(() => {});
+    return run;
+  }
+
+  async _attachScreencast(forceReattach = false) {
     if (this.subscribers.size === 0 || !this._isConnected() || !this.activePage || this.activePage.isClosed()) {
       await this._stopScreencast();
       return false;
@@ -1039,7 +1046,16 @@ class HybridBrowserManager {
     return scored[0]?.p || null;
   }
 
-  async connect({
+  // The panel and an agent (or two sessions) may ask at the same moment: the second waits, then finds the first's browser
+  _oneConnect(fn) {
+    const run = (this.connectQueue || Promise.resolve()).then(fn);
+    this.connectQueue = run.catch(() => {});
+    return run;
+  }
+  connect(options) { return this._oneConnect(() => this._connect(options)); }
+  connectAgentBrowser(options) { return this._oneConnect(() => this._connectAgentBrowser(options)); }
+
+  async _connect({
     mode = 'managed',
     cdpUrl = 'http://127.0.0.1:9222',
     headless = true,
@@ -1198,7 +1214,7 @@ class HybridBrowserManager {
   // Start (or reattach to) the agent's own browser on a free port we pick (never 9222, which the
   // browsers' own remote-debugging switch uses). It is found again through our state file plus a
   // browser-id check, so it can never be confused with a browser the user runs.
-  async connectAgentBrowser({ startUrl = '' } = {}) {
+  async _connectAgentBrowser({ startUrl = '' } = {}) {
     const eng = resolveAgentEngine();
     if (!eng) throw new Error('Edge를 찾지 못했습니다. VENICE_BROWSER_PATH로 브라우저 실행 파일을 지정하세요.');
 
@@ -1220,7 +1236,7 @@ class HybridBrowserManager {
     const live = await liveAgentEndpoint(eng.engine);
     if (live) {
       try {
-        await this.connect({ mode: 'cdp', cdpUrl: live, own: true });
+        await this._connect({ mode: 'cdp', cdpUrl: live, own: true });
         attached = true;
       } catch {}
     }
@@ -1233,7 +1249,7 @@ class HybridBrowserManager {
         if (ws) {
           writeAgentState(eng.engine, { port: proc.port, ws, exe: eng.exe, profile: eng.profile, pid: proc.pid, started: 'adopted' });
           try {
-            await this.connect({ mode: 'cdp', cdpUrl: ws, own: true });
+            await this._connect({ mode: 'cdp', cdpUrl: ws, own: true });
             attached = true;
           } catch {}
         }
@@ -1272,7 +1288,7 @@ class HybridBrowserManager {
         if (!ws) continue;
         writeAgentState(eng.engine, { port, ws, exe: eng.exe, profile: eng.profile, pid: child.pid || null, started: new Date().toISOString() });
         try {
-          await this.connect({ mode: 'cdp', cdpUrl: ws, own: true });
+          await this._connect({ mode: 'cdp', cdpUrl: ws, own: true });
           attached = true;
         } catch (err) {
           lastErr = err;
@@ -1660,6 +1676,7 @@ class HybridBrowserManager {
   async _downloadViaBrowser(url) {
     if (!this.own || !this._browserSession) throw new Error('이 주소는 브라우저를 통해서만 받을 수 있는데, 에이전트 브라우저가 아닙니다.');
     const before = new Set(this.downloads.map((d) => d.id));
+    const previous = this.activePage; // opening a tab makes it the active one
     const tab = await this.context.newPage();
     try {
       await tab.goto(url, { waitUntil: 'commit', timeout: 30_000 }).catch(() => {});
@@ -1671,7 +1688,12 @@ class HybridBrowserManager {
       const shown = tab.url();
       throw new Error(`이 주소는 파일이 아니라 페이지로 열립니다(${shown.slice(0, 120)}). browser_open으로 열어 내용을 보거나, 페이지의 다운로드 버튼을 browser_click으로 누르세요.`);
     } finally {
-      if (this.activePage !== tab) await tab.close().catch(() => {});
+      if (this.activePage === tab && previous && !previous.isClosed()) {
+        this.activePage = previous;
+        this._ensureScreencast(true).catch(() => {});
+      }
+      await tab.close().catch(() => {});
+      this._broadcastStatus();
     }
   }
 
@@ -1737,15 +1759,17 @@ class HybridBrowserManager {
   }
 
   _attachAdblock(page) {
-    if (!adblockInfo().rules || !this.adblock.enabled || !this.context) return;
-    this.context
+    // Frame events can still arrive after disconnect() has cleared this.context
+    const context = this.context;
+    if (!adblockInfo().rules || !this.adblock.enabled || !context) return;
+    context
       .newCDPSession(page)
       .then((s) => this._fetchHandler(s, page, false))
       .catch(() => {});
     // Cross-site iframes run in their own process: their requests need their own session.
     const hookFrame = (frame) => {
-      if (frame === page.mainFrame() || frame.isDetached()) return;
-      this.context
+      if (frame === page.mainFrame() || frame.isDetached() || this.context !== context) return;
+      context
         .newCDPSession(frame)
         .then((s) => {
           const prev = this._frameSessions.get(frame);

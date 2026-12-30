@@ -2,7 +2,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import timers from 'node:timers/promises';
-import { untilAborted, modelWatch } from './runGuard.js';
+import { untilAborted, modelWatch, idleLimit } from './runGuard.js';
 import { chatValidation, logChatValidation, validationMessage } from './veniceProtocol.js';
 import {
   loadSettings,
@@ -125,12 +125,13 @@ export async function veniceGet(endpoint, { auth = true, signal:parent } = {}) {
   return untilAborted(res.json(),signal);
 }
 
-export async function venicePostJson(endpoint, body, { signal: parent, auth = true } = {}) {
+// The answer comes in one piece, so nothing renews the deadline: `timeoutMs` is for calls that write a lot.
+export async function venicePostJson(endpoint, body, { signal: parent, auth = true, timeoutMs } = {}) {
   const headers = auth
     ? getAuthHeaders({ 'Content-Type': 'application/json', Accept: 'application/json' })
     : { 'Content-Type': 'application/json', Accept: 'application/json' };
   // Research uses non-streaming model calls. Bound both headers and body.
-  const watch = endpoint==='/chat/completions' || endpoint.startsWith('/augment/') ? modelWatch(parent) : null;
+  const watch = endpoint==='/chat/completions' || endpoint.startsWith('/augment/') ? modelWatch(parent, Math.max(idleLimit(), timeoutMs || 0)) : null;
   const signal = watch?.signal ?? parent;
   try {
     signal?.throwIfAborted();

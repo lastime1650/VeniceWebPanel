@@ -99,7 +99,8 @@ export function createCatalog(allowed,{adaptive=false,text='',prior=[]}={}){
     const group=family(n);
     if(!adaptive || group==='core'||n==='tool_registry'||prompt.includes(n.toLowerCase())||(group!=='mcp'&&hints[group]?.test(prompt)))loaded.add(n);
   }
-  const active=allowed.filter(t=>loaded.has(t.function.name));
+  // Earlier turns' tools first, in their order: the tool list opens the request, so a reordered list is a cache miss
+  const active=[...loaded].map(n=>byName.get(n));
   const pins=new Map();
   const previous=new Set(Array.isArray(prior)?prior:[]);
   function syncCustom(entries,activate) {

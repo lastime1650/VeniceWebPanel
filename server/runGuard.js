@@ -19,10 +19,9 @@ export function idleLimit() {
 }
 
 // Only model outputs renew this deadline. HTTP/SSE pings are not progress.
-export function modelWatch(parent) {
+export function modelWatch(parent,limit=idleLimit()) {
   const ac=new AbortController();
   const signal=parent?AbortSignal.any([parent,ac.signal]):ac.signal;
-  const limit=idleLimit();
   const error=Object.assign(new Error('Venice 모델에서 '+(limit/1000)+'초 동안 새 응답이 없어 요청을 종료했습니다.'),
     {code:'VENICE_STREAM_STALLED',timeoutMs:limit});
   let timer;

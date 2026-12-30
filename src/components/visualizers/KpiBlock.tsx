@@ -26,11 +26,20 @@ interface KpiItem {
   accent?: string;
 }
 
-function inferTrend(delta?: string, explicit?: string): 'up' | 'down' | 'neutral' {
+/** Model output: only text and numbers can be shown. An object given to React would stop the whole page. */
+function asText(...values: unknown[]): string | undefined {
+  for (const v of values) {
+    if (typeof v === 'string' && v.trim()) return v;
+    if ((typeof v === 'number' && Number.isFinite(v)) || typeof v === 'boolean') return String(v);
+  }
+  return undefined;
+}
+
+function inferTrend(delta?: unknown, explicit?: unknown): 'up' | 'down' | 'neutral' {
   if (explicit === 'up' || explicit === 'positive') return 'up';
   if (explicit === 'down' || explicit === 'negative') return 'down';
-  if (!delta) return 'neutral';
-  const s = delta.trim();
+  const s = asText(delta)?.trim();
+  if (!s) return 'neutral';
   if (s.startsWith('+') || s.includes('▲') || s.includes('↑')) return 'up';
   if (s.startsWith('-') || s.includes('▼') || s.includes('↓')) return 'down';
   return 'neutral';
@@ -57,15 +66,15 @@ function parseKpiItems(raw: string): { title?: string; items: KpiItem[] } | null
       const items: KpiItem[] = list
         .filter((x: any) => x && typeof x === 'object')
         .map((x: any) => ({
-          label: String(x.label || x.name || x.title || 'Metric'),
-          value: String(x.value ?? x.val ?? '-'),
-          delta: x.delta !== undefined ? String(x.delta) : x.change !== undefined ? String(x.change) : undefined,
+          label: asText(x.label, x.name, x.title) ?? 'Metric',
+          value: asText(x.value, x.val) ?? '-',
+          delta: asText(x.delta, x.change),
           trend: inferTrend(x.delta ?? x.change, x.trend),
-          subtitle: x.subtitle || x.note || x.description || undefined,
+          subtitle: asText(x.subtitle, x.note, x.description),
           progress: typeof x.progress === 'number' ? Math.max(0, Math.min(100, x.progress)) : undefined,
           sparkline: Array.isArray(x.sparkline) ? x.sparkline.map(Number).filter(Number.isFinite) : undefined,
         }));
-      if (items.length > 0) return { title: data?.title, items };
+      if (items.length > 0) return { title: asText(data?.title), items };
     }
 
     if (data && typeof data === 'object' && !Array.isArray(data)) {
@@ -77,10 +86,10 @@ function parseKpiItems(raw: string): { title?: string; items: KpiItem[] } | null
             v && typeof v === 'object'
               ? {
                   label: k,
-                  value: String((v as any).value ?? '-'),
-                  delta: (v as any).delta ? String((v as any).delta) : undefined,
+                  value: asText((v as any).value) ?? '-',
+                  delta: asText((v as any).delta),
                   trend: inferTrend((v as any).delta, (v as any).trend),
-                  subtitle: (v as any).subtitle,
+                  subtitle: asText((v as any).subtitle),
                   progress: typeof (v as any).progress === 'number' ? (v as any).progress : undefined,
                 }
               : { label: k, value: String(v), trend: 'neutral' }

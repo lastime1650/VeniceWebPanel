@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, loadSettings, writeJsonAtomic } from './config.js';
+import { DATA_DIR, DURABLE, loadSettings, readJsonDurable, writeJsonAtomic } from './config.js';
 import { fetchModels } from './venice.js';
 import { summarizeAgents } from './agentMetrics.js';
 
@@ -8,26 +8,28 @@ const USAGE_LOG_PATH = path.join(DATA_DIR, 'usage-log.json');
 let pendingChange = Promise.resolve();
 function changeLog(change) {
   // Serialize the read as well as the write so two completions cannot lose a row.
-  const update = pendingChange.then(() => writeJsonAtomic(USAGE_LOG_PATH, change(loadUsageLog())));
+  const update = pendingChange.then(() => writeJsonAtomic(USAGE_LOG_PATH, change(readUsageLog()), DURABLE));
   pendingChange = update.catch(() => {});
   return update;
 }
 
 // The daily budget is checked before every model request: re-parse the log only when it changed.
 let logCache = { stamp: '', rows: [] };
+function readUsageLog() {
+  const st = fs.statSync(USAGE_LOG_PATH, { throwIfNoEntry: false });
+  if (!st) return [];
+  const stamp = `${st.size}:${st.mtimeMs}`;
+  if (stamp !== logCache.stamp) logCache = { stamp, rows: readJsonDurable(USAGE_LOG_PATH, [], Array.isArray) };
+  return logCache.rows.slice();
+}
+// For showing and for the budget: a file that is locked right now must not end a run
 function loadUsageLog() {
   try {
-    if (fs.existsSync(USAGE_LOG_PATH)) {
-      const st = fs.statSync(USAGE_LOG_PATH);
-      const stamp = `${st.size}:${st.mtimeMs}`;
-      if (stamp === logCache.stamp) return logCache.rows.slice();
-      const data = JSON.parse(fs.readFileSync(USAGE_LOG_PATH, 'utf8'));
-      const rows = Array.isArray(data) ? data : [];
-      logCache = { stamp, rows };
-      return rows.slice();
-    }
-  } catch {}
-  return [];
+    return readUsageLog();
+  } catch (err) {
+    console.error('[analytics]', err.message);
+    return logCache.rows.slice();
+  }
 }
 
 // Calendar day on this PC (the user's local day), not the UTC day of the ISO timestamp.

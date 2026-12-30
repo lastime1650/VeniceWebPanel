@@ -482,6 +482,7 @@ export class Behavior {
   private walkW = 0;
   private walkVel = { v: 0 };
   private walkStyle: GaitClip | null = null;
+  private walkFailed = { name: '', until: 0 };
   private stopping = false;
   // 옆걸음 (절차적: 발이 땅에 붙은 동안은 몸이 옮겨 가는 만큼 발이 반대로 → 미끄러지지 않음)
   private sideGoal = 0;
@@ -754,14 +755,20 @@ export class Behavior {
     if (!gait) { this.walkOn = false; return; }
     const name = (gait.includes('_') ? gait : `walk_${gait}`) as GaitClip;
     this.walkOn = true;
-    if (name === this.walkStyle) return;
+    if (name === this.walkStyle || (name === this.walkFailed.name && performance.now() < this.walkFailed.until)) return;
     this.walkStyle = name;
     loadClip(name).then((clip) => {
       if (this.walkStyle !== name) return;
       if (this.walkClip && this.walkW > 0.05) { this.walkPrev = { clip: this.walkClip, phase: this.walkPhase }; this.walkFade = 0; }
       this.walkClip = clip;
-    }).catch(() => {});
+    }).catch(() => {
+      if (this.walkStyle !== name) return;
+      this.walkStyle = null; // 못 받음 → 잠시 뒤 다시 시도
+      this.walkFailed = { name, until: performance.now() + 5000 };
+    });
   }
+  /** 걸음 모션이 있어 실제로 나아갈 수 있나 */
+  get canWalk() { return !!this.walkClip; }
   /** 지금 발걸음에 맞는 앞(+)/뒤(−) 이동 속도 (m/s) — 발이 미끄러지지 않게 */
   get walkSpeed() {
     if (!this.walkClip) return 0;

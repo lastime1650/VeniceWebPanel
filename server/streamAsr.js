@@ -22,14 +22,15 @@ const TAG_DIR = process.env.VFD_TAG_MODEL_DIR || path.join(ROOT, 'models', 'audi
 
 const state = { state: 'off', error: null, model: null, loadMs: null, tagModel: null };
 let lastStart = 0;
+let failures = 0;
 let worker = null;
 let nextReq = 1;
 const waiting = new Map();
 
 function start() {
   if (worker || state.state === 'loading') return;
-  // 작업 스레드가 죽었으면 다시 띄움 — 단, 계속 죽으면 30초에 한 번만
-  if (Date.now() - lastStart < 30000) return;
+  // 작업 스레드가 죽었으면 다시 띄움 — 단, 계속 실패하면 30초, 1분, 2분 … 최대 30분 간격으로
+  if (Date.now() - lastStart < Math.min(30000 * 2 ** Math.max(0, failures - 1), 1_800_000)) return;
   const hasAsr = fs.existsSync(MODEL_DIR), hasTag = fs.existsSync(path.join(TAG_DIR, 'class_labels_indices.csv'));
   if (!hasAsr && !hasTag) { state.state = 'missing'; state.error = `모델 폴더 없음 (${path.relative(ROOT, MODEL_DIR)})`; return; }
   lastStart = Date.now();
@@ -42,11 +43,12 @@ function start() {
   worker = w;
   w.on('message', (m) => {
     if (m.type === 'ready') {
+      failures = 0;
       Object.assign(state, { state: 'ready', model: m.model, loadMs: m.loadMs, tagModel: m.tagModel || null });
       console.log(`[stream-asr] ready (${m.model}, ${m.loadMs}ms)`);
       return;
     }
-    if (m.type === 'error') { Object.assign(state, { state: 'error', error: m.error }); console.warn('[stream-asr]', m.error); return; }
+    if (m.type === 'error') { Object.assign(state, { state: 'error', error: m.error }); console.warn('[stream-asr]', m.error); w.terminate(); return; } // 끝내야 다음에 다시 띄울 수 있음
     const p = waiting.get(m.req);
     if (!p) return;
     waiting.delete(m.req);
@@ -56,6 +58,7 @@ function start() {
   });
   w.on('error', (err) => { Object.assign(state, { state: 'error', error: err.message }); console.warn('[stream-asr] worker error', err.message); });
   w.on('exit', (code) => {
+    failures++;
     worker = null;
     for (const [, p] of waiting) { clearTimeout(p.timer); p.reject(new Error('worker exited')); }
     waiting.clear();

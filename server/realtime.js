@@ -74,10 +74,13 @@ async function startQwen() {
   if (!qwenStarting) {
     const port = new URL(q.url).port || '18731';
     const child = spawn(q.exe, ['serve', q.model, '--host', '127.0.0.1', '--port', port, '--device', 'gpu', '--voice', q.voice, '--language', 'ko'], { detached: true, stdio: 'ignore', windowsHide: true });
+    let failed = null;
+    child.on('error', (err) => { failed = err; });
     child.unref();
     qwenStarting = (async () => {
       for (let i = 0; i < 120; i++) {
         await new Promise((r) => setTimeout(r, 1000));
+        if (failed) throw new Error(`로컬 Qwen 엔진을 실행하지 못했습니다: ${failed.message}`);
         const s2 = await qwenStatus(true);
         if (s2.ok) return s2;
       }

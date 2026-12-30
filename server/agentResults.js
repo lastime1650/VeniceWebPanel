@@ -438,7 +438,7 @@ export function outputPages() {
     const size = Buffer.byteLength(text);
     if (size > 8 * 1024 * 1024) return false;
     if (cache.has(id)) { bytes -= Buffer.byteLength(cache.get(id)); cache.delete(id); }
-    while (cache.size && (bytes + size > 8 * 1024 * 1024 || cache.size >= 16)) {
+    while (cache.size && (bytes + size > 24 * 1024 * 1024 || cache.size >= 400)) {
       const oldest = cache.keys().next().value;
       bytes -= Buffer.byteLength(cache.get(oldest));
       cache.delete(oldest);

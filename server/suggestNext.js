@@ -94,7 +94,7 @@ export function cleanSuggestion(raw, session) {
   let t = String(raw || '').replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '').trim();
   t = t.replace(/^```[a-z]*\s*|\s*```$/gi, '').trim();
   t = t.replace(/^(?:\s*(?:user|사용자|next message|다음 메시지|suggestion|추천)\s*[:：]\s*)+/i, '').trim();
-  t = t.replace(/^[-*•>\d.)\s]+(?=\S)/, '').trim();
+  t = t.replace(/^(?:[-*•>]+\s*|\d{1,2}[.)]\s+)+(?=\S)/, '').trim(); // a list mark, not the number in "1번으로 진행해줘"
   t = t.replace(/^["'“”‘’「『]+|["'“”‘’」』]+$/g, '').trim();
   t = t.replace(/\s*\n+\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
   if (!t || /^none\.?$/i.test(t)) return '';

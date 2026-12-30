@@ -77,7 +77,7 @@ const DEFAULT_SETTINGS = {
   compactModel: '', // model for that summary; '' = the first available low-cost model (compactBrief.js)
   autoCompactTokens: null, // automatic /compact at this many context tokens; null = the model's usable limit, 0 = never (per session: token menu or /compact <N>)
   agentStepLimit: 512, // model requests per agent run before it pauses (1-999; 0 = no limit)
-  persistentStepLimit: 0, // model requests per Persistent run (1-9999; 0 = no limit, the time/token limits still apply)
+  persistentStepLimit: 0, // model requests per Persistent run (1-9999; 0 = no limit)
   compactKeepTokens: 0, // recent tokens kept after /compact; 0 = 12k (manual) / 24k (automatic)
   suggestEnabled: true, // after a turn, the composer shows a faded next-message suggestion (Tab / ">" fills it in)
   suggestModel: '', // model for it; '' = first live low-cost model, '@session' = the session's model (suggestNext.js)
@@ -92,6 +92,22 @@ const DEFAULT_SETTINGS = {
   discordWebhookUrl: '',
   discordNotifyOnComplete: false,
 };
+
+// Windows refuses to open, rename or delete a file while an indexer or antivirus holds it, usually for a few
+// milliseconds. For the synchronous paths only, so the waits stay short.
+const LOCKED = new Set(['EPERM', 'EBUSY', 'EACCES']);
+const LOCK_WAITS_MS = [10, 30, 80];
+const sleeper = new Int32Array(new SharedArrayBuffer(4));
+export function whenUnlocked(action) {
+  for (let i = 0; ; i++) {
+    try {
+      return action();
+    } catch (err) {
+      if (!LOCKED.has(err.code) || i >= LOCK_WAITS_MS.length) throw err;
+      Atomics.wait(sleeper, 0, 0, LOCK_WAITS_MS[i]);
+    }
+  }
+}
 
 // Serialized atomic JSON file writes to prevent concurrent corruption.
 // A failed attempt (Windows often refuses a rename while an indexer or antivirus holds the file) is
@@ -138,38 +154,105 @@ export function writeJsonAtomic(filePath, data, options = {}) {
       }
     });
   writeQueues.set(filePath, next);
+  const done = () => { if (writeQueues.get(filePath) === next) writeQueues.delete(filePath); };
+  next.then(done, done);
   return next;
 }
 
-/**
- * Read a JSON state file written with `backup: true`. A file that cannot be parsed (or fails `valid`) is
- * moved aside to `<file>.corrupt-<time>` so the next write cannot destroy it, and `<file>.bak` is used
- * instead. Only when both are unusable does the caller's fallback apply, and that is logged loudly.
- */
-export function readJsonDurable(filePath, fallback, valid = () => true, label = path.basename(filePath)) {
-  if (!fs.existsSync(filePath)) return fallback;
+/** Options for files the user would miss: on disk before the rename, and the previous version kept as `.bak`. */
+export const DURABLE = Object.freeze({ flush: true, backup: true });
+
+/** Synchronous counterpart (small files kept in memory): temp file, `.bak` of the previous version, rename. */
+export function writeJsonSync(filePath, data, { indent, mode } = {}) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${++tempSeq}.tmp`;
   try {
-    const data = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    fs.writeFileSync(tmp, JSON.stringify(data, null, indent), { mode, flush: true });
+    if (fs.existsSync(filePath)) whenUnlocked(() => fs.copyFileSync(filePath, `${filePath}.bak`));
+    whenUnlocked(() => fs.renameSync(tmp, filePath));
+  } finally {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+  }
+}
+
+/** Remove a state file together with the copies kept beside it (the user asked to forget its content). */
+export function removeJsonFile(filePath) {
+  const name = path.basename(filePath);
+  let copies = [];
+  try { copies = fs.readdirSync(path.dirname(filePath)).filter((f) => f === `${name}.bak` || f.startsWith(`${name}.corrupt-`)); } catch {}
+  for (const f of [name, ...copies]) {
+    try { whenUnlocked(() => fs.unlinkSync(path.join(path.dirname(filePath), f))); } catch {}
+  }
+}
+
+const isObject = (d) => Boolean(d) && typeof d === 'object' && !Array.isArray(d);
+const parseJson = (text) => JSON.parse(text.replace(/^\uFEFF/, ''));
+const backupSeen = new Set();
+
+/**
+ * Read a JSON state file. A missing file gives the fallback. A file that cannot be parsed (or fails `valid`)
+ * is moved aside to `<file>.corrupt-<time>` so the next write cannot destroy it, and `<file>.bak` takes its
+ * place. Only when both are unusable does the fallback apply, and that is logged loudly; with `required` the
+ * file then stays where it is and this throws.
+ * A file that exists but cannot be opened (locked, no permission) also throws: treating it as empty would let
+ * the next save replace everything in it.
+ */
+export function readJsonDurable(filePath, fallback, valid = () => true, label = path.basename(filePath), { required = false } = {}) {
+  const bak = `${filePath}.bak`;
+  let text;
+  try {
+    text = whenUnlocked(() => fs.readFileSync(filePath, 'utf8'));
+  } catch (err) {
+    if (err.code === 'ENOENT') return fallback;
+    throw new Error(`${label} 파일을 열 수 없습니다 (${err.code || err.message}). 내용을 지키기 위해 저장하지 않았습니다.`, { cause: err });
+  }
+  try {
+    const data = parseJson(text);
     if (!valid(data)) throw new Error('unexpected content');
+    // Files from before backups were kept get one now, not only at their next change
+    if (!backupSeen.has(filePath)) {
+      backupSeen.add(filePath);
+      try { fs.copyFileSync(filePath, bak, fs.constants.COPYFILE_EXCL); } catch {}
+    }
     return data;
   } catch (err) {
+    let saved;
+    try {
+      const data = parseJson(whenUnlocked(() => fs.readFileSync(bak, 'utf8')));
+      if (valid(data)) saved = data;
+    } catch {}
+    if (saved === undefined && required) throw err;
     const aside = `${filePath}.corrupt-${new Date().toISOString().replace(/[:.]/g, '-')}`;
     console.error(`[state] ${label} is unreadable (${err.message}); keeping it as ${path.basename(aside)}`);
     try {
-      fs.renameSync(filePath, aside);
+      whenUnlocked(() => fs.renameSync(filePath, aside));
     } catch (moveErr) {
       console.error(`[state] could not move ${label} aside:`, moveErr.message);
     }
-    try {
-      const data = JSON.parse(fs.readFileSync(`${filePath}.bak`, 'utf8'));
-      if (valid(data)) {
-        console.error(`[state] ${label} restored from ${path.basename(filePath)}.bak`);
-        return data;
-      }
-    } catch {}
-    console.error(`[state] no usable backup for ${label}; starting empty (broken copy kept at ${path.basename(aside)})`);
-    return fallback;
+    if (saved === undefined) {
+      console.error(`[state] no usable backup for ${label}; starting empty (broken copy kept at ${path.basename(aside)})`);
+      return fallback;
+    }
+    // Back in place at once: a file read again on every use would otherwise look missing next time
+    try { whenUnlocked(() => fs.copyFileSync(bak, filePath)); } catch {}
+    console.error(`[state] ${label} restored from ${path.basename(bak)}`);
+    return saved;
   }
+}
+
+// One change at a time per file, reading included: two saves that both start from the old list lose one of them.
+const updateQueues = new Map();
+/** `change(data)` returns the new content. Resolves with it once it is stored. */
+export function updateJson(filePath, empty, change, valid = Array.isArray) {
+  const run = (updateQueues.get(filePath) || Promise.resolve()).then(async () => {
+    const next = await change(readJsonDurable(filePath, empty, valid));
+    await writeJsonAtomic(filePath, next, DURABLE);
+    return next;
+  });
+  const settled = run.catch(() => {});
+  updateQueues.set(filePath, settled);
+  settled.then(() => { if (updateQueues.get(filePath) === settled) updateQueues.delete(filePath); });
+  return run;
 }
 
 /** Every stored write of a session increments its integer `rev` (see POST /api/sessions). */
@@ -235,36 +318,54 @@ function cloneSettings(s) {
   };
 }
 
-export function loadSettings() {
+/** Throws when settings.json exists but cannot be read, so that nobody saves over it. */
+function readSettings() {
+  let st;
   try {
-    const st = fs.statSync(SETTINGS_PATH);
-    if (settingsCache && st.mtimeMs === settingsCacheMtime) {
-      return cloneSettings(settingsCache);
-    }
-    const parsed = JSON.parse(fs.readFileSync(SETTINGS_PATH, 'utf8'));
-    const merged = { ...DEFAULT_SETTINGS, ...parsed };
-    if (merged.defaultChatModel === 'venice-uncensored') {
-      merged.defaultChatModel = 'venice-uncensored-1-2';
-    }
-    // Exactly one workspace folder: `workspacePaths` is kept only as [workspacePath] for older readers
-    const primary = path.resolve(merged.workspacePath || process.cwd());
-    const formerPaths = normalizeUniquePaths(Array.isArray(parsed.workspacePaths) ? parsed.workspacePaths : []);
-    merged.workspacePath = primary;
-    merged.workspacePaths = [primary];
-    merged.recentWorkspaces = normalizeUniquePaths([primary, ...formerPaths, ...(merged.recentWorkspaces || [])]).slice(0, 15);
-    settingsCache = merged;
-    settingsCacheMtime = st.mtimeMs;
-    return cloneSettings(merged);
+    st = fs.statSync(SETTINGS_PATH);
   } catch (err) {
-    if (err?.code !== 'ENOENT') {
-      console.error('[config] Failed to read settings.json:', err.message);
-    }
+    if (err.code === 'ENOENT') return cloneSettings(DEFAULT_SETTINGS);
+    throw err;
   }
-  return cloneSettings(DEFAULT_SETTINGS);
+  if (settingsCache && st.mtimeMs === settingsCacheMtime) {
+    return cloneSettings(settingsCache);
+  }
+  const parsed = readJsonDurable(SETTINGS_PATH, {}, isObject);
+  const merged = { ...DEFAULT_SETTINGS, ...parsed };
+  if (merged.defaultChatModel === 'venice-uncensored') {
+    merged.defaultChatModel = 'venice-uncensored-1-2';
+  }
+  // Exactly one workspace folder: `workspacePaths` is kept only as [workspacePath] for older readers
+  const primary = path.resolve(merged.workspacePath || process.cwd());
+  const formerPaths = normalizeUniquePaths(Array.isArray(parsed.workspacePaths) ? parsed.workspacePaths : []);
+  merged.workspacePath = primary;
+  merged.workspacePaths = [primary];
+  merged.recentWorkspaces = normalizeUniquePaths([primary, ...formerPaths, ...(merged.recentWorkspaces || [])]).slice(0, 15);
+  settingsCache = merged;
+  settingsCacheMtime = st.mtimeMs;
+  return cloneSettings(merged);
 }
 
-export async function saveSettings(patch) {
-  const current = loadSettings();
+export function loadSettings() {
+  try {
+    return readSettings();
+  } catch (err) {
+    console.error('[config] Failed to read settings.json:', err.message);
+    return cloneSettings(settingsCache || DEFAULT_SETTINGS);
+  }
+}
+
+let settingsLock = Promise.resolve();
+/** `patch`: the changed fields, or a function that builds them from the current settings (lists). */
+export function saveSettings(patch) {
+  const run = settingsLock.then(() => applySettings(patch));
+  settingsLock = run.catch(() => {});
+  return run;
+}
+
+async function applySettings(change) {
+  const current = readSettings();
+  const patch = typeof change === 'function' ? change(current) : change;
   const next = { ...current, ...patch };
 
   // Exactly one workspace folder. An explicit workspacePath wins; otherwise the first entry of a
@@ -280,10 +381,13 @@ export async function saveSettings(patch) {
   next.workspacePaths = [next.workspacePath];
   next.recentWorkspaces = normalizeUniquePaths([
     next.workspacePath,
+    ...(patch.recentWorkspaces || []),
     ...(current.recentWorkspaces || []),
   ]).slice(0, 15);
 
-  await writeJsonAtomic(SETTINGS_PATH, next);
+  await writeJsonAtomic(SETTINGS_PATH, next, { flush: true });
+  // The backup is the same version, not the previous one: a key the user just removed does not stay in it
+  await writeJsonAtomic(`${SETTINGS_PATH}.bak`, next, { flush: true }).catch((err) => console.error('[config] settings backup failed:', err.message));
   settingsCache = cloneSettings(next);
   try { settingsCacheMtime = fs.statSync(SETTINGS_PATH).mtimeMs; } catch { settingsCacheMtime = -1; }
   return next;
@@ -356,8 +460,7 @@ export function loadSessions() {
     if (sessionsCache && st.mtimeMs === sessionsCacheMtime) {
       return structuredClone(sessionsCache);
     }
-    const data = JSON.parse(fs.readFileSync(SESSIONS_PATH, 'utf8'));
-    if(!Array.isArray(data))throw Error('Invalid session list');
+    const data = readJsonDurable(SESSIONS_PATH, [], Array.isArray, 'sessions.json', { required: true });
     sessionsCache = data;
     sessionsCacheMtime = st.mtimeMs;
     return structuredClone(data);
@@ -366,8 +469,34 @@ export function loadSessions() {
   }
 }
 
+// Live turns save every few seconds, so sessions.json.bak is not renewed with each of them: a minute after a
+// save it becomes a copy of the file as it is then. The last turn of a day is in it too.
+const SESSIONS_BACKUP_MS = Number(process.env.VENICE_SESSIONS_BACKUP_MS) || 60_000;
+let sessionsBackupTimer = null;
+function backupSessionsLater() {
+  if (sessionsBackupTimer) return;
+  sessionsBackupTimer = setTimeout(() => {
+    sessionsBackupTimer = null;
+    sessionsLock = sessionsLock.catch(() => {}).then(async () => {
+      loadSessions(); // throws when the file is damaged: never copy that over the good version
+      const tmp = `${SESSIONS_PATH}.bak.${process.pid}.tmp`;
+      try {
+        await fsp.copyFile(SESSIONS_PATH, tmp);
+        await fsp.rename(tmp, `${SESSIONS_PATH}.bak`);
+      } finally {
+        await fsp.unlink(tmp).catch(() => {});
+      }
+    }).catch((err) => {
+      console.error('[config] sessions backup failed:', err.message);
+      backupSessionsLater();
+    });
+  }, SESSIONS_BACKUP_MS);
+  sessionsBackupTimer.unref();
+}
+
 export async function saveSessions(sessions, options = {}) {
   await writeJsonAtomic(SESSIONS_PATH, sessions, { compact: true, ...options });
+  backupSessionsLater();
   sessionsCache = structuredClone(sessions);
   try { sessionsCacheMtime = fs.statSync(SESSIONS_PATH).mtimeMs; } catch { sessionsCacheMtime = -1; }
 }
@@ -393,35 +522,25 @@ export function mutateSessions(mutator, options = {}) {
 
 // ---------- Media Gallery persistence ----------
 export function loadGallery() {
-  try {
-    if (fs.existsSync(GALLERY_PATH)) {
-      const data = JSON.parse(fs.readFileSync(GALLERY_PATH, 'utf8'));
-      return Array.isArray(data) ? data : [];
-    }
-  } catch (err) {
-    console.error('[config] Failed to read gallery.json:', err.message);
-  }
-  return [];
+  return readJsonDurable(GALLERY_PATH, [], Array.isArray);
 }
 
 export async function addGalleryItem(item) {
-  const list = loadGallery();
   const entry = {
     id: item.id || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     createdAt: new Date().toISOString(),
     ...item,
   };
-  list.unshift(entry);
-  const trimmed = list.slice(0, 300);
-  await writeJsonAtomic(GALLERY_PATH, trimmed);
+  await updateJson(GALLERY_PATH, [], (list) => [entry, ...list].slice(0, 300));
   return entry;
 }
 
 export async function deleteGalleryItem(id) {
-  const list = loadGallery();
-  const target = list.find((item) => item.id === id);
-  const next = list.filter((item) => item.id !== id);
-  await writeJsonAtomic(GALLERY_PATH, next);
+  let target;
+  await updateJson(GALLERY_PATH, [], (list) => {
+    target = list.find((item) => item.id === id);
+    return list.filter((item) => item.id !== id);
+  });
   if (target?.localPath && target.localPath.startsWith(MEDIA_DIR) && fs.existsSync(target.localPath)) {
     try {
       await fsp.unlink(target.localPath);

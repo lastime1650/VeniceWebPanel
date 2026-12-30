@@ -1062,7 +1062,15 @@ export const CharacterTalkView: React.FC = () => {
           addUser(full);
           afterUserTurn(full, tEnd, { asrMs: d.asrMs, waitMs: d.waitedMs, voice: d.voice });
         },
-        onDiscard: (_reason, ctx) => { if (ctx === 'speaking') player.duck(1, 150); },
+        onDiscard: (_reason, ctx) => {
+          if (ctx === 'speaking') player.duck(1, 150);
+          // 생각하는 중에 난 기침·잡음을 "말을 이어 감"으로 알고 대답을 취소했음 → 하던 말을 되살려 다시 대답
+          const kept = mergePrefix.current;
+          if (ctx !== 'busy' || !kept) return;
+          mergePrefix.current = null;
+          addUser(kept);
+          afterUserTurn(kept, performance.now(), {});
+        },
       });
       turnRef.current = turn;
       // VAP: 사용자·캐릭터 목소리를 0.2초마다 보내 "지금 맞장구/끄덕일 때"를 받음
@@ -1118,6 +1126,8 @@ export const CharacterTalkView: React.FC = () => {
       if (directorRef.current.enabled && !(conv.history.length && performance.now() - lastTalkAt.current < 180000)) directorRef.current.requestOpening();
       greeted.current = true;
     } catch (e: any) {
+      a.mic.onFrame = undefined;
+      a.mic.close(); // 모델을 못 불러왔는데 마이크만 켜져 있지 않게
       setError(`핸즈프리 시작 실패: ${e.message}`);
     } finally {
       setLiveLoading(null);
@@ -1138,15 +1148,18 @@ export const CharacterTalkView: React.FC = () => {
   };
 
   // ── 누르고 말하기 (핸즈프리가 꺼져 있을 때)
+  const pressRef = useRef(0); // 누를 때·뗄 때마다 바뀜: 마이크가 열리는 사이 손을 뗐는지 확인용
   const startTalk = useCallback(async () => {
     const a = audio.current;
     if (!a || recordingRef.current || turnRef.current) return;
+    const press = ++pressRef.current;
     setError(null);
     await a.ctx.resume();
     convRef.current?.interrupt();
     listenRef.current?.reset();
     try {
       await a.mic.start();
+      if (press !== pressRef.current) { a.mic.stop(); a.mic.closeLater(); return; }
       recordingRef.current = true;
     } catch (e: any) {
       setError(`마이크를 열 수 없어요: ${e.message}`);
@@ -1154,10 +1167,12 @@ export const CharacterTalkView: React.FC = () => {
   }, []);
 
   const endTalk = useCallback(async () => {
+    pressRef.current++;
     const a = audio.current;
     if (!a || !recordingRef.current) return;
     recordingRef.current = false;
     const rec = a.mic.stop();
+    a.mic.closeLater();
     if (!rec) return;
     const tEnd = performance.now();
     stageRef.current?.behavior?.gesture('smallNod');
@@ -1430,7 +1445,8 @@ export const CharacterTalkView: React.FC = () => {
                     pull={false}
                     onPointerDown={(e) => { e.preventDefault(); startTalk(); }}
                     onPointerUp={endTalk}
-                    onPointerLeave={() => recordingRef.current && endTalk()}
+                    onPointerLeave={endTalk}
+                    onPointerCancel={endTalk}
                     aria-label="누르고 말하기"
                     title="누르고 있는 동안 말하기 (스페이스바)"
                     icon={<Mic className={phase === 'listening' ? 'text-emerald-300' : ''} />}

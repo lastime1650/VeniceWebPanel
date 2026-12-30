@@ -4,10 +4,9 @@
 //  · 프롬프트엔 "지금 시각 이전 것만 이미 한 일"로 넣는다 (상황 맵의 시각이 있으면 그 시각 기준)
 //  · data/rt-memory/<id>.life.json  { days: [...최근 7일], ongoing: [...] }
 //  이건 캐릭터 자신의 삶이다 (배경 LLM이 캐릭터 행동을 정하는 게 아님 — 말할 거리·일관성만)
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR } from './config.js';
+import { readJsonDurable, removeJsonFile, writeJsonSync } from './config.js';
 import { scopedId, scopedDir } from './rtScope.js';
 import { streamChatCompletion } from './venice.js';
 
@@ -23,8 +22,7 @@ const dateKey = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 
 function load(persona) {
   const id = idOf(persona);
   if (cache.has(id)) return cache.get(id);
-  let life = { days: [], ongoing: [] };
-  try { life = { ...life, ...JSON.parse(fs.readFileSync(fileOf(id), 'utf8')) }; } catch { /* 처음 */ }
+  const life = { days: [], ongoing: [], ...readJsonDurable(fileOf(id), {}, (d) => Boolean(d) && typeof d === 'object' && !Array.isArray(d)) };
   cache.set(id, life);
   return life;
 }
@@ -32,10 +30,7 @@ function load(persona) {
 function save(persona, life) {
   const id = idOf(persona);
   cache.set(id, life);
-  fs.mkdirSync(dir(), { recursive: true });
-  const tmp = `${fileOf(id)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(life, null, 1));
-  fs.renameSync(tmp, fileOf(id));
+  writeJsonSync(fileOf(id), life, { indent: 1 });
 }
 
 async function llmJson(payload) {
@@ -122,11 +117,14 @@ export function lifeText(persona, nowText = '') {
 }
 
 /** 하루 일정 지우기 ("기억 지우기") */
+/** 백업을 복원한 뒤: 파일에서 다시 읽게 */
+export function reloadLife() { cache.clear(); }
+
 export function clearLife(persona) {
   const id = idOf(persona);
   cache.set(id, { days: [], ongoing: [] });
   failedAt.delete(id);
-  try { fs.unlinkSync(fileOf(id)); } catch { /* 없음 */ }
+  removeJsonFile(fileOf(id));
 }
 
 export function lifeDebug(persona) {

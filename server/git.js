@@ -5,11 +5,13 @@ import { spawn } from 'node:child_process';
 import { createTwoFilesPatch } from 'diff';
 import { venicePostJson } from './venice.js';
 import { loadSettings } from './config.js';
+import { parseGitStatusZ } from './workspace.js';
 
 function runGit(workspaceRoot, args, timeoutMs = 20_000) {
   return new Promise((resolve) => {
     const cwd = path.resolve(workspaceRoot);
-    const child = spawn('git', args, {
+    // Korean file names as they are, not as "\355\225..."
+    const child = spawn('git', ['-c', 'core.quotepath=off', ...args], {
       cwd,
       windowsHide: true,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C.UTF-8' },
@@ -23,8 +25,8 @@ function runGit(workspaceRoot, args, timeoutMs = 20_000) {
       resolve({ code: -1, stdout, stderr: `${stderr}\nGit command timed out.` });
     }, timeoutMs);
 
-    child.stdout.on('data', (d) => (stdout += d.toString('utf8')));
-    child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
+    child.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
+    child.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
     child.on('error', (err) => {
       clearTimeout(timer);
       resolve({ code: -1, stdout: '', stderr: err.message });
@@ -36,18 +38,32 @@ function runGit(workspaceRoot, args, timeoutMs = 20_000) {
   });
 }
 
+/** git names files from the top of the repository, also when the workspace is a folder inside it */
+async function repoTop(root) {
+  const res = await runGit(root, ['rev-parse', '--show-toplevel']);
+  return res.code === 0 && res.stdout.trim() ? path.resolve(res.stdout.trim()) : root;
+}
+/** A command on exact file names (no patterns: "[a].txt" is a file) */
+const runOnFiles = async (root, args, files) => runGit(await repoTop(root), ['--literal-pathspecs', ...args, '--', ...files]);
+/** Both names of a renamed file: only together they undo or commit the rename */
+async function withOldNames(root, files) {
+  const res = await runGit(root, ['status', '--porcelain=v1', '-b', '-uall', '-z']);
+  const from = new Map(parseGitStatusZ(res.stdout).entries.filter((e) => e.from && e.x === 'R').map((e) => [e.path, e.from]));
+  return [...new Set(files.flatMap((f) => (from.has(f) ? [f, from.get(f)] : [f])))];
+}
+
 export async function getDetailedGitStatus(workspaceRoot) {
   const root = path.resolve(workspaceRoot);
   if (!fs.existsSync(root)) {
     return { isRepo: false, workspace: root, branch: null, ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [], branches: [], recentCommits: [] };
   }
 
-  const stRes = await runGit(root, ['status', '--porcelain=v1', '-b', '-uall']);
+  const stRes = await runGit(root, ['status', '--porcelain=v1', '-b', '-uall', '-z']);
   if (stRes.code !== 0) {
     return { isRepo: false, workspace: root, branch: null, ahead: 0, behind: 0, staged: [], unstaged: [], untracked: [], branches: [], recentCommits: [] };
   }
 
-  const lines = stRes.stdout.split(/\r?\n/).filter(Boolean);
+  const { head: header, entries } = parseGitStatusZ(stRes.stdout);
   let branch = 'HEAD';
   let ahead = 0;
   let behind = 0;
@@ -55,25 +71,18 @@ export async function getDetailedGitStatus(workspaceRoot) {
   const unstaged = [];
   const untracked = [];
 
-  for (const line of lines) {
-    if (line.startsWith('## ')) {
-      const header = line.slice(3).trim();
-      branch = header.split('...')[0].replace(/^No commits yet on /, '').trim();
-      const aheadM = header.match(/ahead (\d+)/);
-      const behindM = header.match(/behind (\d+)/);
-      if (aheadM) ahead = Number(aheadM[1]);
-      if (behindM) behind = Number(behindM[1]);
-      continue;
-    }
-    const x = line[0] || ' ';
-    const y = line[1] || ' ';
-    const filePath = line.slice(3).trim().replace(/^"|"$/g, '');
-    if (!filePath) continue;
-
+  if (header) {
+    branch = header.split('...')[0].replace(/^No commits yet on /, '').trim();
+    const aheadM = header.match(/ahead (\d+)/);
+    const behindM = header.match(/behind (\d+)/);
+    if (aheadM) ahead = Number(aheadM[1]);
+    if (behindM) behind = Number(behindM[1]);
+  }
+  for (const { x, y, path: filePath, from } of entries) {
     if (x === '?' && y === '?') {
       untracked.push({ path: filePath, code: '??' });
     } else {
-      if (x !== ' ' && x !== '?') staged.push({ path: filePath, code: x });
+      if (x !== ' ' && x !== '?') staged.push({ path: filePath, code: x, ...(x === 'R' && from ? { from } : {}) });
       if (y !== ' ' && y !== '?') unstaged.push({ path: filePath, code: y });
     }
   }
@@ -126,14 +135,14 @@ export async function getDetailedGitStatus(workspaceRoot) {
 export async function getFileGitDiff(workspaceRoot, filePath = '', staged = false) {
   const root = path.resolve(workspaceRoot);
   if (filePath) {
-    const args = staged ? ['diff', '--cached', '--', filePath] : ['diff', '--', filePath];
-    const res = await runGit(root, args);
+    const res = await runOnFiles(root, staged ? ['diff', '--cached', '-M'] : ['diff'], staged ? await withOldNames(root, [filePath]) : [filePath]);
     if (res.stdout.trim()) {
       return { workspace: root, path: filePath, staged, diff: res.stdout.slice(0, 60_000) };
     }
     // Check if untracked file -> synthesize added diff
-    const full = path.resolve(root, filePath);
-    if (full.toLowerCase().startsWith(root.toLowerCase()) && fs.existsSync(full)) {
+    const top = await repoTop(root);
+    const full = path.resolve(top, filePath);
+    if (full.toLowerCase().startsWith(top.toLowerCase() + path.sep) && fs.existsSync(full)) {
       const st = await fsp.stat(full);
       if (st.isFile() && st.size <= 300_000) {
         const content = await fsp.readFile(full, 'utf8');
@@ -151,20 +160,19 @@ export async function getFileGitDiff(workspaceRoot, filePath = '', staged = fals
 
 export async function stageGitFiles(workspaceRoot, files = []) {
   const root = path.resolve(workspaceRoot);
-  const args = Array.isArray(files) && files.length > 0 ? ['add', '--', ...files] : ['add', '-A'];
-  const res = await runGit(root, args);
+  const res = Array.isArray(files) && files.length > 0 ? await runOnFiles(root, ['add'], files) : await runGit(root, ['add', '-A']);
   if (res.code !== 0) throw new Error(res.stderr.trim() || 'git add failed');
   return getDetailedGitStatus(root);
 }
 
 export async function unstageGitFiles(workspaceRoot, files = []) {
   const root = path.resolve(workspaceRoot);
-  const args = Array.isArray(files) && files.length > 0 ? ['reset', 'HEAD', '--', ...files] : ['reset', 'HEAD'];
-  const res = await runGit(root, args);
+  const names = Array.isArray(files) && files.length > 0 ? await withOldNames(root, files) : [];
+  const res = names.length ? await runOnFiles(root, ['reset', 'HEAD'], names) : await runGit(root, ['reset', 'HEAD']);
   if (res.code !== 0 && !res.stderr.includes('Unstaged changes')) {
     // Handle initial repo with no HEAD commit yet
-    const fallback = Array.isArray(files) && files.length > 0
-      ? await runGit(root, ['rm', '--cached', '--', ...files])
+    const fallback = names.length
+      ? await runOnFiles(root, ['rm', '--cached'], names)
       : await runGit(root, ['rm', '-r', '--cached', '.']);
     if (fallback.code !== 0) throw new Error(res.stderr.trim() || 'git reset failed');
   }
@@ -174,7 +182,7 @@ export async function unstageGitFiles(workspaceRoot, files = []) {
 export async function discardGitFile(workspaceRoot, filePath) {
   const root = path.resolve(workspaceRoot);
   if (!filePath) throw new Error('File path is required.');
-  const res = await runGit(root, ['checkout', '--', filePath]);
+  const res = await runOnFiles(root, ['checkout'], [filePath]);
   if (res.code !== 0) throw new Error(res.stderr.trim() || 'git checkout failed');
   return getDetailedGitStatus(root);
 }

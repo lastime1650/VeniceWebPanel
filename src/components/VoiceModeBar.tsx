@@ -38,6 +38,9 @@ export const VoiceModeBar: React.FC<VoiceModeBarProps> = ({
   const chunksRef = useRef<Blob[]>([]);
   const lastSpokenRef = useRef<string>('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  // Goes up when the bar closes: a microphone, a transcription or a reading asked for before that is dropped
+  const roundRef = useRef(0);
+  const streamRef = useRef<MediaStream | null>(null);
 
   // Auto-readout assistant response via Venice Kokoro TTS when streaming finishes
   useEffect(() => {
@@ -53,6 +56,7 @@ export const VoiceModeBar: React.FC<VoiceModeBarProps> = ({
     if (!clean) return;
 
     setSpeaking(true);
+    const round = roundRef.current;
     api
       .generateTts({
         model: ttsModel,
@@ -62,6 +66,7 @@ export const VoiceModeBar: React.FC<VoiceModeBarProps> = ({
         response_format: 'mp3',
       })
       .then((res) => {
+        if (round !== roundRef.current) return;
         if (res.item?.url) {
           const audio = new Audio(res.item.url);
           audioRef.current = audio;
@@ -76,21 +81,35 @@ export const VoiceModeBar: React.FC<VoiceModeBarProps> = ({
   }, [open, autoTts, isStreaming, lastAssistantText, ttsModel]);
 
   useEffect(() => {
+    if (!open) return;
     return () => {
+      roundRef.current++;
       audioRef.current?.pause();
-      if (mediaRecRef.current && mediaRecRef.current.state === 'recording') {
-        mediaRecRef.current.stop();
-      }
+      audioRef.current = null;
+      if (mediaRecRef.current?.state === 'recording') mediaRecRef.current.stop();
+      mediaRecRef.current = null;
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      setRecording(false);
+      setTranscribing(false);
+      setSpeaking(false);
     };
-  }, []);
+  }, [open]);
 
   if (!open) return null;
 
   const startRecording = async () => {
     audioRef.current?.pause();
     setSpeaking(false);
+    const round = roundRef.current;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // Closed (or pressed again) while the browser was asking for the microphone
+      if (round !== roundRef.current || streamRef.current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      streamRef.current = stream;
       const rec = new MediaRecorder(stream);
       chunksRef.current = [];
       rec.ondataavailable = (e) => {
@@ -98,12 +117,15 @@ export const VoiceModeBar: React.FC<VoiceModeBarProps> = ({
       };
       rec.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
+        if (round !== roundRef.current) return;
+        streamRef.current = null;
         const blob = new Blob(chunksRef.current, { type: rec.mimeType || 'audio/webm' });
         if (blob.size < 400) return;
         setTranscribing(true);
         try {
           const file = new File([blob], `voice-${Date.now()}.webm`, { type: blob.type || 'audio/webm' });
           const res = await api.transcribeAudio(file, {});
+          if (round !== roundRef.current) return;
           const text = String(res.text || '').trim();
           if (text) {
             onTranscribed(text);
@@ -111,15 +133,19 @@ export const VoiceModeBar: React.FC<VoiceModeBarProps> = ({
             showToast('음성을 인식하지 못했습니다.', 'info');
           }
         } catch (err: any) {
+          if (round !== roundRef.current) return;
           showToast(`음성 인식 실패: ${err.message}`, 'error');
         } finally {
-          setTranscribing(false);
+          if (round === roundRef.current) setTranscribing(false);
         }
       };
       mediaRecRef.current = rec;
       rec.start();
       setRecording(true);
     } catch (err: any) {
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      if (round !== roundRef.current) return;
       showToast(`마이크 권한 오류: ${err.message}`, 'error');
     }
   };

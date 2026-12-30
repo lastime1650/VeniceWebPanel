@@ -9,7 +9,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { DATA_DIR, writeJsonAtomic } from './config.js';
+import { DATA_DIR, DURABLE, readJsonDurable, writeJsonAtomic } from './config.js';
 
 export const APK_FILE = path.join(DATA_DIR, 'mobile', 'veniceweb-mobile-control.apk');
 const APK_INFO = path.join(DATA_DIR, 'mobile', 'app.json');
@@ -53,12 +53,11 @@ export function createMobileHub({ file = path.join(DATA_DIR, 'mobile', 'devices.
 
   const load = () => {
     if (!saved) {
-      try { saved = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
-      if (!Array.isArray(saved?.devices)) saved = { devices: [] };
+      saved = readJsonDurable(file, { devices: [] }, (d) => Array.isArray(d?.devices));
     }
     return saved;
   };
-  const save = () => { fs.mkdirSync(path.dirname(file), { recursive: true }); writeJsonAtomic(file, saved); };
+  const save = () => { fs.mkdirSync(path.dirname(file), { recursive: true }); writeJsonAtomic(file, saved, DURABLE).catch((err) => console.error('[mobile] could not save devices:', err.message)); };
   const link = (id) => {
     let l = links.get(id);
     if (!l) links.set(id, (l = { hello: {}, res: null, timer: null, seen: 0, job: null, tail: Promise.resolve(), waiters: new Set() }));

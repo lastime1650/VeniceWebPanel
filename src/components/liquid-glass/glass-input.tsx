@@ -174,7 +174,7 @@ export function GlassInput({
   start,
   end,
   clearable = true,
-  clearLabel = 'Clear',
+  clearLabel = '지우기',
   shake = true,
   material = 'clear',
   tint = 0.74,

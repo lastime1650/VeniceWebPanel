@@ -20,6 +20,9 @@ import { transcribe } from './conversation';
 import { StreamAsr, type StreamResult } from './streamAsr';
 import { vocalSounds } from './soundSense';
 import type { VoiceMood } from './voiceEmotion';
+
+/** 받아쓰지 못한 조각 표시 (빈 말 ''과 구별) */
+const FAILED = '\u0000';
 //
 // 로컬 스트리밍 받아쓰기(streaming=true, 서버에 모델이 있을 때):
 //   말이 시작되면 소리를 0.16초마다 서버로 → 0.2~0.3초마다 "지금까지 한 말"
@@ -439,6 +442,23 @@ export class TurnManager {
     this.cloudTranscribe(ps, this.sasr?.latest?.text.trim() || '');
   }
 
+  /** 앞부분 받아쓰기로 재사용할 조각을 더함. 실패한 조각은 버리고 경계를 되돌려, 그 소리를 다음 받아쓰기에 다시 넣음 (3초어치 말이 조용히 사라지지 않게) */
+  private addSeg(result: Promise<string>, to: number) {
+    const segs = this.segs;
+    const seg = { promise: result.catch(() => {
+      const i = segs.indexOf(seg);
+      if (segs === this.segs && i >= 0) {
+        segs.splice(i);
+        this.boundary = segs.at(-1)?.to ?? 0;
+        this.log('중간 받아쓰기 실패 → 그 부분을 다시 받아씀');
+      }
+      return FAILED;
+    }), to };
+    segs.push(seg);
+    this.boundary = to;
+    return seg.promise;
+  }
+
   private peekCloud() {
     this.peeking = true;
     this.peekAt = this.speechMs;
@@ -449,13 +469,11 @@ export class TurnManager {
     let o = 0;
     for (const c of part) { audio.set(c, o); o += c.length; }
     const prevSegs = this.segs.map((x) => x.promise);
-    const segP = transcribe(encodeWav(audio, 16000)).then((x) => x.text || '').catch(() => '');
     // 이 조각은 다시 받아쓰지 않음 (긴 말을 3초마다 처음부터 다시 올리면 3.4MB까지 커졌음)
-    this.segs.push({ promise: segP, to: this.utter.length });
-    this.boundary = this.utter.length;
+    const segP = this.addSeg(transcribe(encodeWav(audio, 16000)).then((x) => x.text || ''), this.utter.length);
     segP.then(async (text) => {
       const prev = await Promise.all(prevSegs);
-      if (token !== this.token || !this.inSpeech) return;
+      if (token !== this.token || !this.inSpeech || text === FAILED || prev.includes(FAILED)) return;
       const all = [...prev, text].map((x) => x.trim()).filter(Boolean).join(' ');
       if (all) this.hooks.onPartial?.(all, { final: false, voice: this.voiceStats() });
     }).finally(() => { this.peeking = false; });
@@ -508,8 +526,7 @@ export class TurnManager {
         // (로컬 스트리밍이면 스트림 하나가 발화 전체를 계속 받아쓰므로 필요 없음)
         const t = this.pause.tail;
         if (t && !this.live && (t.to - this.boundary) * FRAME_MS >= 800) {
-          this.segs.push({ promise: t.promise.catch(() => ''), to: t.to });
-          this.boundary = t.to;
+          this.addSeg(t.promise, t.to);
           this.log(`말이 이어짐 → 끝 판정 취소 (앞부분 ${this.segs.length}개 받아쓰기 재사용)`);
         } else this.log('말이 이어짐 → 끝 판정 취소');
         this.pause = null;
@@ -667,6 +684,8 @@ export class TurnManager {
       const asrMs = Math.round(performance.now() - t0);
       const prev = await Promise.all(prevSegs);
       if (this.pause?.token !== token) return;
+      // 앞부분 받아쓰기가 하나라도 실패했으면 되돌려진 경계부터 한 번에 다시
+      if (prev.includes(FAILED)) { this.cloudTranscribe(pause, fallbackText); return; }
       pause.text = [...prev, tail].map((x) => x.trim()).filter(Boolean).join(' ');
       // 로컬이 신뢰도 낮게나마 받아쓴 게 있는데 클라우드가 비었으면 로컬 것을 씀
       if (!pause.text && fallbackText) { pause.text = fallbackText; pause.src = 'local'; } else pause.src = 'cloud';

@@ -1,19 +1,12 @@
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { DATA_DIR, loadSettings, writeJsonAtomic } from './config.js';
+import { DATA_DIR, loadSettings, readJsonDurable, updateJson } from './config.js';
 
 const HOOKS_PATH = path.join(DATA_DIR, 'hooks.json');
 
 export function loadHooks() {
-  try {
-    if (fs.existsSync(HOOKS_PATH)) {
-      const data = JSON.parse(fs.readFileSync(HOOKS_PATH, 'utf8'));
-      return Array.isArray(data) ? data : [];
-    }
-  } catch {}
-  return [];
+  return readJsonDurable(HOOKS_PATH, [], Array.isArray);
 }
 
 export async function saveHook(payload) {
@@ -21,7 +14,6 @@ export async function saveHook(payload) {
   const command = String(payload.command || '').trim();
   if (!name || !command) throw new Error('Hook name and PowerShell command are required.');
 
-  const list = loadHooks();
   const id = payload.id || `hook_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
   const entry = {
     id,
@@ -35,27 +27,25 @@ export async function saveHook(payload) {
     createdAt: payload.createdAt || new Date().toISOString(),
   };
 
-  const idx = list.findIndex((h) => h.id === id);
-  if (idx >= 0) list[idx] = { ...list[idx], ...entry };
-  else list.unshift(entry);
-
-  await writeJsonAtomic(HOOKS_PATH, list);
-  return list;
+  return updateJson(HOOKS_PATH, [], (list) => {
+    const idx = list.findIndex((h) => h.id === id);
+    if (idx >= 0) list[idx] = { ...list[idx], ...entry };
+    else list.unshift(entry);
+    return list;
+  });
 }
 
 export async function toggleHook(id) {
-  const list = loadHooks();
-  const target = list.find((h) => h.id === id);
-  if (!target) throw new Error(`Hook not found: ${id}`);
-  target.enabled = !target.enabled;
-  await writeJsonAtomic(HOOKS_PATH, list);
-  return list;
+  return updateJson(HOOKS_PATH, [], (list) => {
+    const target = list.find((h) => h.id === id);
+    if (!target) throw new Error(`Hook not found: ${id}`);
+    target.enabled = !target.enabled;
+    return list;
+  });
 }
 
 export async function deleteHook(id) {
-  const list = loadHooks().filter((h) => h.id !== id);
-  await writeJsonAtomic(HOOKS_PATH, list);
-  return list;
+  return updateJson(HOOKS_PATH, [], (list) => list.filter((h) => h.id !== id));
 }
 
 function globMatches(patternList, filePath) {
@@ -117,8 +107,8 @@ function runHookCommand(command, cwd, envVars, timeoutMs = 30_000, signal) {
       resolve(result);
     };
 
-    child.stdout.on('data', (d) => (stdout += d.toString('utf8')));
-    child.stderr.on('data', (d) => (stderr += d.toString('utf8')));
+    child.stdout.setEncoding('utf8').on('data', (d) => (stdout += d));
+    child.stderr.setEncoding('utf8').on('data', (d) => (stderr += d));
     child.on('error', (err) => {
       settle({ exitCode: -1, stdout, stderr: err.message, timedOut, aborted, durationMs: Date.now() - t0 });
     });
@@ -199,7 +189,7 @@ export async function runTurnHooks({ workspaceRoot, sessionId = '', changedFiles
   return { ran, passed, output };
 }
 
-export async function runHooksForEvent(event, { workspace, filePath = '' } = {}) {
+export async function runHooksForEvent(event, { workspace, filePath = '', signal } = {}) {
   const settings = loadSettings();
   if (settings.hooksEnabled === false) {
     return { ran: 0, passed: true, results: [] };
@@ -220,6 +210,7 @@ export async function runHooksForEvent(event, { workspace, filePath = '' } = {})
 
   const results = [];
   for (const hook of matched) {
+    if (signal?.aborted) break;
     const res = await runHookCommand(
       hook.command,
       wsResolved || process.cwd(),
@@ -228,7 +219,8 @@ export async function runHooksForEvent(event, { workspace, filePath = '' } = {})
         VENICE_HOOK_WORKSPACE: wsResolved,
         VENICE_HOOK_FILE: filePath,
       },
-      hook.timeoutMs || 30_000
+      hook.timeoutMs || 30_000,
+      signal
     );
     results.push({
       hookId: hook.id,
@@ -240,7 +232,7 @@ export async function runHooksForEvent(event, { workspace, filePath = '' } = {})
 
   return {
     ran: results.length,
-    passed: results.every((r) => r.exitCode === 0),
+    passed: results.length === matched.length && results.every((r) => r.exitCode === 0),
     results,
   };
 }

@@ -334,6 +334,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({ textModels, settings, onCo
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
+              // Enter that only finishes a Korean syllable does not send
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 runFromKeyboard();

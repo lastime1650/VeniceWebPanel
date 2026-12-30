@@ -231,6 +231,24 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
     }
   };
 
+  const deleteItem = async (item: GalleryItem) => {
+    const ok = await askConfirm({
+      title: '이미지 삭제',
+      message: '이 이미지를 로컬 갤러리에서 영구 삭제할까요?',
+      confirmText: '삭제',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteGalleryItem(item.id);
+      if (previewItem?.id === item.id) setPreviewItem(null);
+      onGalleryUpdated();
+      showToast('이미지를 삭제했습니다.', 'info');
+    } catch (err: any) {
+      showToast(`삭제하지 못했습니다: ${err?.message || '오류'}`, 'error');
+    }
+  };
+
   const reuseGalleryImage = async (item: GalleryItem, target: ImageSubTab | 'video') => {
     try {
       const dataUrl = await urlToDataUrl(item.url);
@@ -367,19 +385,7 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
           label: '갤러리에서 삭제',
           icon: Trash2,
           danger: true,
-          onSelect: async () => {
-            const ok = await askConfirm({
-              title: '이미지 삭제',
-              message: '이 이미지를 로컬 갤러리에서 영구 삭제할까요?',
-              confirmText: '삭제',
-              danger: true,
-            });
-            if (!ok) return;
-            await api.deleteGalleryItem(item.id);
-            if (previewItem?.id === item.id) setPreviewItem(null);
-            onGalleryUpdated();
-            showToast('이미지를 삭제했습니다.', 'info');
-          },
+          onSelect: () => deleteItem(item),
         },
       ],
     };
@@ -901,10 +907,7 @@ export const ImageStudio: React.FC<ImageStudioProps> = ({
                     </a>
                     <button
                       type="button"
-                      onClick={async () => {
-                        await api.deleteGalleryItem(item.id);
-                        onGalleryUpdated();
-                      }}
+                      onClick={() => void deleteItem(item)}
                       className="p-1 rounded-xl hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer transition"
                       title="삭제"
                       aria-label="삭제"

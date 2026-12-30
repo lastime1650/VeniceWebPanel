@@ -1,5 +1,6 @@
 import path from 'node:path';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 
 class BackgroundProcessManager {
@@ -67,6 +68,7 @@ class BackgroundProcessManager {
     const cmd = String(command || '').trim();
     if (!cmd) throw new Error('Command is required to start a background process.');
     const workDir = path.resolve(cwd || process.cwd());
+    if (!fs.existsSync(workDir)) throw new Error(`작업 폴더를 찾을 수 없습니다: ${workDir}`);
     const id = `bg_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
     const label = String(name || cmd.slice(0, 32)).trim();
 
@@ -115,8 +117,9 @@ class BackgroundProcessManager {
       }
     };
 
-    child.stdout.on('data', (d) => pushLines('stdout', d));
-    child.stderr.on('data', (d) => pushLines('stderr', d));
+    child.stdout.setEncoding('utf8').on('data', (d) => pushLines('stdout', d));
+    child.stderr.setEncoding('utf8').on('data', (d) => pushLines('stderr', d));
+    rec.closed = new Promise((resolve) => { child.once('close', resolve); child.once('error', resolve); });
 
     child.on('error', (err) => {
       rec.status = 'error';
@@ -152,11 +155,9 @@ class BackgroundProcessManager {
   stop(id, { by = 'api' } = {}) {
     const rec = this.processes.get(id);
     if (!rec) throw new Error(`Background process not found: ${id}`);
-    const wasRunning = rec.status === 'running';
-    if (wasRunning) {
-      rec.stoppedBy = by;
-      if (by === 'user' && rec.owner) rec.userStopPending = true;
-    }
+    if (rec.status !== 'running') return this._serialize(rec, false); // ended by itself: keep how and when
+    rec.stoppedBy = by;
+    if (by === 'user' && rec.owner) rec.userStopPending = true;
     rec.status = 'stopped';
     rec.endedAt = new Date().toISOString();
     if (rec.child && rec.pid) {
@@ -174,11 +175,17 @@ class BackgroundProcessManager {
     return this._serialize(rec, false);
   }
 
-  restart(id) {
+  async restart(id) {
     const rec = this.processes.get(id);
     if (!rec) throw new Error(`Background process not found: ${id}`);
     const { name, command, cwd, owner } = rec;
-    if (rec.status === 'running') this.stop(id);
+    if (rec.status === 'running') {
+      this.stop(id);
+      // The old one must let go of its port before the new one asks for it
+      let timer;
+      await Promise.race([rec.closed, new Promise((resolve) => { timer = setTimeout(resolve, 8000); })]);
+      clearTimeout(timer);
+    }
     this.processes.delete(id);
     return this.start({ name, command, cwd, owner });
   }

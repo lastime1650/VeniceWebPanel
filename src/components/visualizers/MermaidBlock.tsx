@@ -30,6 +30,8 @@ function getMermaid() {
       const m = mod.default;
       m.initialize({
         startOnLoad: false,
+        // A diagram that cannot be drawn is reported here, not as a picture left at the end of the page
+        suppressErrorRendering: true,
         theme: 'dark',
         securityLevel: 'strict',
         fontFamily: 'Inter, -apple-system, BlinkMacSystemFont, sans-serif',
@@ -47,6 +49,10 @@ function getMermaid() {
         },
       });
       return m;
+    });
+    // Not loaded (offline for a moment): the next diagram tries again
+    mermaidInitPromise.catch(() => {
+      mermaidInitPromise = null;
     });
   }
   return mermaidInitPromise;

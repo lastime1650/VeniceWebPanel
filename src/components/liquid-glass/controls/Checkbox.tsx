@@ -10,7 +10,7 @@ import { roundRect, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
 import type { GlassTokens } from './glass/tokens'
 import { useGlassCanvas } from './glass/useGlassCanvas'
-import { focusRing, useSyncedState, type Theme } from './shared'
+import { focusRing, usePlainControl, useSyncedState, type Theme } from './shared'
 
 export type CheckboxProps = {
   checked?: boolean
@@ -112,7 +112,57 @@ export function useGlassCap({
   return canvas
 }
 
-export function Checkbox({
+export function Checkbox(props: CheckboxProps) {
+  return usePlainControl() ? <PlainCheckbox {...props} /> : <GlassCheckbox {...props} />
+}
+
+function PlainCheckbox({
+  checked = true,
+  onChange,
+  label = 'Remember this device',
+  description,
+  theme,
+  color,
+  shape = 'rounded',
+  size = 'md',
+  disabled = false,
+  name,
+}: CheckboxProps) {
+  const id = useId()
+  const [on, setOn] = useSyncedState(checked, onChange)
+  const box = boxSizes[size]
+  return (
+    <div data-theme={theme} className="inline-flex items-start gap-3">
+      <CheckboxControl
+        id={id}
+        checked={on}
+        onCheckedChange={(next) => setOn(next === true)}
+        disabled={disabled}
+        name={name}
+        className={`relative grid shrink-0 cursor-pointer place-items-center border transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${focusRing}`}
+        style={{
+          width: box,
+          height: box,
+          borderRadius: shape === 'circle' ? box / 2 : box * 0.3,
+          backgroundColor: on ? color || '#3291ff' : 'rgba(127, 127, 127, 0.18)',
+          borderColor: on ? 'transparent' : 'rgba(127, 127, 127, 0.55)',
+        }}
+      >
+        <svg aria-hidden viewBox="0 0 24 24" fill="none" stroke="#ffffff" strokeWidth={3.2} strokeLinecap="round" strokeLinejoin="round" className="pointer-events-none" style={{ width: box * 0.8, height: box * 0.8, opacity: on ? 1 : 0 }}>
+          <path d="M5.5 12.5l4.5 4.3 8.5-9.3" />
+        </svg>
+      </CheckboxControl>
+      {label && (
+        <label htmlFor={id} className="relative flex cursor-pointer flex-col justify-center select-none" style={{ minHeight: box }}>
+          <span className="text-[13px] leading-5 font-medium text-neutral-900 dark:text-white">{label}</span>
+          {description && <span className="text-[12px] text-neutral-500">{description}</span>}
+        </label>
+      )}
+    </div>
+  )
+}
+
+function GlassCheckbox({
   checked = true,
   onChange,
   label = 'Remember this device',

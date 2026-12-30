@@ -1,10 +1,11 @@
 // 작업 백그라운드: 세션이 아니라 명령으로 띄운 병렬 작업(에이전트의 bg_start, 개발 서버 패널)을 조회하고 중지한다.
-// 서버 목록은 /api/processes/stream(SSE)으로 늘 최신이다. 사용자가 멈춘 작업은 그 작업을 띄운 세션의
+// 서버 목록은 페이지의 공용 이벤트 연결(liveEvents.ts)로 늘 최신이다. 사용자가 멈춘 작업은 그 작업을 띄운 세션의
 // 모델에게 알려진다: 실행 중인 턴이면 바로 그 턴에, 아니면 다음 턴 첫 요청에 (server/processes.js).
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Loader2, Square, TerminalSquare } from 'lucide-react';
 import { GlassPopover, GlassPopoverContent, GlassPopoverTrigger } from './liquid-glass/glass-popover';
 import { api } from '../api';
+import { onLive } from '../liveEvents';
 import type { BackgroundProcessInfo } from '../types';
 
 type Log = NonNullable<BackgroundProcessInfo['logs']>[number];
@@ -31,15 +32,11 @@ export function useCommandTasks(): { tasks: BackgroundProcessInfo[]; connected: 
   const [tasks, setTasks] = useState<BackgroundProcessInfo[]>([]);
   const [connected, setConnected] = useState(false);
   useEffect(() => {
-    const es = new EventSource('/api/processes/stream');
-    es.addEventListener('list', (evt) => {
-      try {
-        setTasks((JSON.parse((evt as MessageEvent).data) as { processes: BackgroundProcessInfo[] }).processes || []);
-        setConnected(true);
-      } catch {}
-    });
-    es.onerror = () => setConnected(false);
-    return () => es.close();
+    const offs = [
+      onLive('connected', setConnected),
+      onLive('proc_list', (d: { processes?: BackgroundProcessInfo[] }) => setTasks(d?.processes || [])),
+    ];
+    return () => offs.forEach((off) => off());
   }, []);
   return { tasks, connected };
 }

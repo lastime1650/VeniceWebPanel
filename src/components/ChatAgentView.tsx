@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } 
 import { ConversationMemory } from './ConversationMemory';
 import { PersistentControl, effectivePersistentLimits } from './PersistentControl';
 import { CommandTasksButton } from './CommandTasks';
+import { ErrorBoundary } from './ErrorBoundary';
 import { compactThresholdChoices, effectiveCompactThreshold, parseCompactThreshold, tokenLabel, usableContext, validCompactThreshold } from './compactThreshold';
 import { FORMAT_HINT, applyEdit, displayMarkdown, formatMode, onCloser, onEnter, onTab, pasteLink, wrapSelection, type Edit } from './composerFormat';
 import { buildTimeline, copyParts, keepSessionInputPlaces, pushInputPart, pushRangePart, pushToolPart, toolGroupSummary, type Directive, type TimelineBlock } from './messageTimeline';
@@ -167,7 +168,7 @@ import { BrowserPanel } from './BrowserPanel';
 import { CheckpointsPanel, ProcessesPanel } from './RightDrawerPanels';
 import { CanvasPanel } from './CanvasPanel';
 import { GitPanel } from './GitPanel';
-import { StreamingTerminalPanel } from './StreamingTerminalPanel';
+import { StreamingTerminalPanel, type TerminalRequest } from './StreamingTerminalPanel';
 import { VoiceModeBar } from './VoiceModeBar';
 import {
   MentionPalette,
@@ -561,6 +562,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [uploading, setUploading] = useState(false);
+  const uploadsRef = useRef(0);
+  const bgSendBusy = useRef(false);
   const [dragOver, setDragOver] = useState(false);
   const [showUrlModal, setShowUrlModal] = useState(false);
   const [videoUrlInput, setVideoUrlInput] = useState('');
@@ -652,15 +655,12 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const [collapsedRoots, setCollapsedRoots] = useState<Record<string, boolean>>({});
   const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({});
   const [openFile, setOpenFile] = useState<{ workspace: string; path: string; content: string; dirty: boolean } | null>(null);
+  const openFileRef = useRef(openFile);
+  openFileRef.current = openFile;
   const [savingFile, setSavingFile] = useState(false);
 
-  // Integrated PowerShell Terminal
-  const [terminalWorkspace, setTerminalWorkspace] = useState<string>(settings.workspacePath);
-  const [termCmd, setTermCmd] = useState('');
-  const [termRunning, setTermRunning] = useState(false);
-  const [termHistory, setTermHistory] = useState<
-    Array<{ workspace: string; cmd: string; exitCode: number; stdout: string; stderr: string }>
-  >([]);
+  // A command (or just a folder) for the terminal panel, which takes it once it is on screen
+  const [terminalRequest, setTerminalRequest] = useState<TerminalRequest | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastTimelineId = useRef<string | undefined>(undefined);
@@ -673,11 +673,19 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const inspectorRef = useRef<HTMLTextAreaElement>(null);
 
+  const lastModeRef = useRef<string | null>(null);
+  const openedByPayload = useRef(false);
+  /** Sessions deleted on this page: nothing that is still running may show or save them again */
+  const deletedIds = useRef<Set<string>>(new Set());
+
   // Consume cross-studio incoming payloads (e.g. from right-click menus in other tabs)
   useEffect(() => {
     if (!incomingPayload) return;
+    // The mode switch that comes with this payload must not pick another session over the one opened here
+    const switching = lastModeRef.current !== mode;
     if (incomingPayload.newSession) {
       createNewSession();
+      openedByPayload.current = switching;
     }
     if (incomingPayload.attachment) {
       setAttachments((prev) => [...prev, incomingPayload.attachment!]);
@@ -689,8 +697,10 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     // From a notification: open that session (fetching the list if it is not loaded yet) and/or a panel.
     if (incomingPayload.openSessionId) {
       const id = incomingPayload.openSessionId;
-      if (sessions.some((s) => s.id === id)) setActiveSessionId(id);
-      else
+      if (sessions.some((s) => s.id === id)) {
+        setActiveSessionId(id);
+        openedByPayload.current = switching;
+      } else
         api
           .getSessions()
           .then((list) => {
@@ -712,6 +722,14 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     if (!s?.id || typeof s.rev !== 'number') return;
     const known = revsRef.current[s.id];
     if (known === undefined || s.rev > known) revsRef.current[s.id] = s.rev;
+  };
+  // A small write on its own route (settings) answers with the new revision only. It is taken over just when
+  // nothing else was stored in between: otherwise the next save must still be merged, not overwrite that.
+  const noteOwnWrite = (id: string, rev?: number) => {
+    const known = revsRef.current[id];
+    if (typeof rev !== 'number' || known === undefined || rev <= known) return;
+    if (rev === known + 1) revsRef.current[id] = rev;
+    else refetchSession(id);
   };
   // The server's merged copy replaces the page's. Messages of this page's own turn (keepLocal), and
   // everything while this page streams the session, are newer here than in the stored copy: keep
@@ -743,7 +761,11 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     options?: { roll?: boolean; forkOf?: string; keepLocal?: readonly string[] }
   ): Promise<SaveSessionAnswer> => {
     const known = revsRef.current[session.id];
-    const rev = known ?? (typeof session.rev === 'number' ? session.rev : undefined);
+    // A copy taken before the page adopted newer content from the server (a dialog was open, a turn was
+    // running) goes with its own revision: with the latest one the server would let it overwrite that content.
+    const shown = sessionsRef.current.find((s) => s.id === session.id);
+    const outdated = known !== undefined && shown?.rev !== undefined && shown.rev !== session.rev;
+    const rev = outdated ? Math.min(session.rev ?? 0, known) : known ?? session.rev;
     const res = await api.saveSession(rev === undefined ? session : { ...session, rev }, {
       roll: options?.roll,
       forkOf: options?.forkOf,
@@ -786,7 +808,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     api
       .getSession(id)
       .then((fresh) => {
-        if (!fresh || localStreamingIdRef.current === id) return;
+        if (!fresh || localStreamingIdRef.current === id || deletedIds.current.has(id)) return;
         // A save of this page answered with a newer revision meanwhile: this read is already stale
         const known = revsRef.current[id];
         if (typeof fresh.rev === 'number' && known !== undefined && fresh.rev < known) return;
@@ -851,7 +873,6 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   useEffect(() => {
     if (settings.workspacePath && settings.workspacePath !== workspacePath) {
       setWorkspacePath(settings.workspacePath);
-      setTerminalWorkspace(settings.workspacePath);
     }
     if (settings.permissionMode && settings.permissionMode !== permissionMode) {
       setPermissionMode(settings.permissionMode);
@@ -873,10 +894,19 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     setActivePromptId(nextPresetId);
     setSystemPrompt(resolvePresetText(nextPresetId, savedText, all.find((p) => p.id === nextPresetId)?.prompt || ''));
 
+    lastModeRef.current = mode;
+    const opened = openedByPayload.current;
+    openedByPayload.current = false;
     const filtered = sessions.filter((s) => s.mode === mode);
-    if (filtered.length > 0 && (!activeSessionId || !filtered.some((s) => s.id === activeSessionId))) {
-      setActiveSessionId(filtered[0].id);
-      if (filtered[0].model) setModelId(filtered[0].model);
+    if (opened) {
+      // The session was chosen by what opened this mode
+    } else if (filtered.length > 0 && (!activeSessionId || !filtered.some((s) => s.id === activeSessionId))) {
+      // Back to the conversation that was open in this mode, else the latest one
+      let saved: string | null = null;
+      try { saved = localStorage.getItem(ACTIVE_SESSION_KEY(mode)); } catch {}
+      const next = filtered.find((s) => s.id === saved) ?? filtered[0];
+      setActiveSessionId(next.id);
+      if (next.model) setModelId(next.model);
     } else if (filtered.length === 0) {
       setActiveSessionId(null);
       setModelId(mode === 'agent' ? settings.defaultAgentModel : settings.defaultChatModel);
@@ -1017,7 +1047,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
    */
   const saveSessionPref = async (session: ChatSession, prefs: { reasoningEffort?: string; webSearch?: ChatSession['webSearch']; autoCompactTokens?: number | null }, what: string) => {
     try {
-      await api.saveSessionPrefs(session.id, prefs);
+      noteOwnWrite(session.id, (await api.saveSessionPrefs(session.id, prefs)).rev);
     } catch (err: any) {
       // An older server without the route, or a session the server has not stored yet: whole-session save
       if (/404|not found|Cannot POST|찾을 수 없/i.test(String(err?.message || err)) && !streamingHere && !isRuntimeActive(runtime[session.id])) {
@@ -1047,7 +1077,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     }));
     put(threshold);
     try {
-      await api.saveSessionPrefs(activeSession.id, { autoCompactTokens: threshold });
+      noteOwnWrite(activeSession.id, (await api.saveSessionPrefs(activeSession.id, { autoCompactTokens: threshold })).rev);
     } catch (err: any) {
       put(before);
       showToast(String(err?.message || err).includes('대화가 끝난 뒤') ? '대화가 끝난 뒤 자동 압축 기준을 바꿀 수 있어요.' : '자동 압축 기준을 저장하지 못했어요.', 'error');
@@ -1597,11 +1627,37 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     persistSession(newSession).catch(() => {});
   };
 
-  const handleDeleteSession = async (id: string, e: React.MouseEvent) => {
+  const deleteSession = async (s: ChatSession) => {
+    const running = localStreamingIdRef.current === s.id || isRuntimeActive(runtime[s.id]);
+    const ok = await askConfirm({
+      title: '세션 삭제',
+      message: `"${s.title}" 세션을 삭제할까요?${running ? '\n실행 중인 작업도 함께 멈춥니다.' : ''}`,
+      confirmText: '삭제',
+      danger: true,
+    });
+    if (!ok) return;
+    deletedIds.current.add(s.id);
+    try {
+      await api.deleteSession(s.id);
+    } catch (err: any) {
+      deletedIds.current.delete(s.id);
+      showToast(`세션을 삭제하지 못했습니다: ${err?.message || '오류'}`, 'error');
+      return;
+    }
+    // A turn this page is streaming ends here, and is not saved again
+    const turn = localTurn.current;
+    if (turn?.sessionId === s.id) {
+      userAbortRef.current = true;
+      turn.stream.abort();
+      turn.handoff.abort();
+    }
+    setSessions((prev) => prev.filter((x) => x.id !== s.id));
+    setActiveSessionId((cur) => (cur === s.id ? null : cur));
+    showToast('세션을 삭제했습니다.', 'info');
+  };
+  const handleDeleteSession = (s: ChatSession, e: React.MouseEvent) => {
     e.stopPropagation();
-    setSessions((prev) => prev.filter((s) => s.id !== id));
-    if (activeSessionId === id) setActiveSessionId(null);
-    await api.deleteSession(id).catch(() => {});
+    void deleteSession(s);
   };
 
   // ---------- One workspace folder at a time; every session is bound to its own folder ----------
@@ -1619,10 +1675,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       return false;
     }
     setWorkspacePath(newPath);
-    setTerminalWorkspace(newPath);
-    if (openFile && normalizeWsKey(openFile.workspace) !== normalizeWsKey(newPath)) {
-      setOpenFile(null);
-    }
+    // The open file goes with its folder, unless it has edits that are not saved yet (it still saves to its own folder)
+    setOpenFile((prev) => (prev && !prev.dirty && normalizeWsKey(prev.workspace) !== normalizeWsKey(newPath) ? null : prev));
     const updated = await api.saveSettings({ workspacePath: newPath, workspacePaths: [newPath] }).catch(() => null);
     if (updated) onSettingsChange(updated);
     refreshSingleWorkspace(newPath);
@@ -1688,16 +1742,19 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         : { activeChatPromptId: presetId, chatSystemPrompt: prompt };
     const updated = await api.saveSettings(patch).catch(() => null);
     if (updated) onSettingsChange(updated);
+    else showToast('시스템 프롬프트 설정을 저장하지 못했습니다.', 'error');
   };
 
   const handleSaveCustomPresets = async (nextCustom: SystemPromptPreset[]) => {
     const updated = await api.saveSettings({ customPrompts: nextCustom }).catch(() => null);
     if (updated) onSettingsChange(updated);
+    else showToast('프롬프트 프리셋을 저장하지 못했습니다.', 'error');
   };
 
   const handleFilesSelected = async (files: FileList | File[]) => {
     const list = Array.from(files);
     if (list.length === 0) return;
+    uploadsRef.current++;
     setUploading(true);
     setStreamError('');
     try {
@@ -1709,7 +1766,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     } catch (err: any) {
       setStreamError(`파일 업로드 실패: ${err.message}`);
     } finally {
-      setUploading(false);
+      uploadsRef.current--;
+      setUploading(uploadsRef.current > 0);
     }
   };
 
@@ -1753,7 +1811,18 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     }
   };
 
+  /** The inspector's file has edits that are not saved: ask before they are thrown away. */
+  const mayCloseFile = async () =>
+    !openFileRef.current?.dirty ||
+    askConfirm({
+      title: '저장하지 않은 편집',
+      message: `"${openFileRef.current.path}"에 저장하지 않은 내용이 있습니다. 버리고 계속할까요?`,
+      confirmText: '버리고 계속',
+      danger: true,
+    });
+
   const openFileInInspector = async (wsRoot: string, relPath: string) => {
+    if (!(await mayCloseFile())) return;
     try {
       const data = await api.readFile(wsRoot, relPath);
       setOpenFile({ workspace: wsRoot, path: data.path, content: data.content, dirty: false });
@@ -1770,7 +1839,12 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     setSavingFile(true);
     try {
       await api.saveFile(openFile.workspace, openFile.path, openFile.content);
-      setOpenFile((prev) => (prev ? { ...prev, dirty: false } : null));
+      // Typed on while it was being saved: that part is still unsaved
+      setOpenFile((prev) =>
+        prev && prev.workspace === openFile.workspace && prev.path === openFile.path
+          ? { ...prev, dirty: prev.content !== openFile.content }
+          : prev
+      );
       refreshSingleWorkspace(openFile.workspace);
     } catch (err: any) {
       setStreamError(err.message);
@@ -1818,10 +1892,18 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     activeAttachments: Attachment[],
     keepAttachments: boolean,
     clearInput: boolean,
-    effectivePlanMode: boolean
+    effectivePlanMode: boolean,
+    /** Regenerate / retry: the conversation is cut back to these messages before the new turn */
+    baseMessages?: ChatMessage[]
   ) => {
     let target = activeSession;
+    const before = baseMessages && activeSession ? activeSession : null;
     try {
+      if (before) {
+        const cut: ChatSession = { ...before, messages: baseMessages! };
+        target = cut;
+        setSessions((prev) => prev.map((s) => (s.id === cut.id ? { ...s, messages: baseMessages! } : s)));
+      }
       if (!target) {
         target = {
           id: newSessionId(),
@@ -1877,14 +1959,20 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           },
         },
       });
-      if (clearInput) setInput('');
-      if (!keepAttachments) setAttachments([]);
+      // What was typed or attached while this was on its way belongs to the next message
+      if (clearInput) setInput((prev) => (prev.trim() === text ? '' : prev));
+      if (!keepAttachments) setAttachments((prev) => prev.filter((a) => !activeAttachments.some((v) => v.id === a.id)));
       showToast(
         r.midTurn ? '다음 모델 요청에 반영합니다.' : r.running ? `백그라운드 대기열에 추가했습니다 (${r.queued}번째).` : '백그라운드에서 실행을 시작했습니다. 창을 닫아도 계속됩니다.',
         'success'
       );
     } catch (err: any) {
       setStreamError(`백그라운드 실행 실패: ${friendlyErrorText(err.message)}`);
+      if (before) {
+        // Nothing was started: the answer that was to be replaced comes back
+        setSessions((prev) => prev.map((s) => (s.id === before.id ? { ...s, messages: before.messages } : s)));
+        await persistSession(before).catch(() => {});
+      }
     }
   };
 
@@ -1911,7 +1999,15 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       await handleCompactSession(compactCommand[1]?.trim());
       return;
     }
+    if (uploading && overrideText === undefined && !opts?.attachmentsOverride) {
+      showToast('파일을 올리는 중이에요. 끝나면 보내 주세요.', 'info');
+      return;
+    }
     if (!text && activeAttachments.length === 0 && !opts?.queuedId) return;
+    if (opts?.baseMessages && activeSession && (turnInput || livePersistent || isRuntimeActive(runtime[activeSession.id]))) {
+      showToast('이 세션이 실행 중이에요. 끝나거나 멈춘 뒤 다시 생성할 수 있어요.', 'info');
+      return;
+    }
     const effectivePlanMode = opts?.planModeOverride ?? planMode;
     if (activeSession && turnInput) {
       if (steeringBusy.current) return;
@@ -1957,9 +2053,19 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       return;
     }
     // A local stream runs in another session: send this one through the server runtime, in parallel
+    const sendInBackground = async () => {
+      // Pressed twice: the first one is still on its way
+      if (bgSendBusy.current) return;
+      bgSendBusy.current = true;
+      try {
+        await handleSendBackground(text, activeAttachments, Boolean(opts?.attachmentsOverride), overrideText === undefined, effectivePlanMode, opts?.baseMessages);
+      } finally {
+        bgSendBusy.current = false;
+      }
+    };
     if (streaming && streamingSid !== (activeSession?.id ?? null)) {
       setStreamError('');
-      await handleSendBackground(text, activeAttachments, Boolean(opts?.attachmentsOverride), overrideText === undefined, effectivePlanMode);
+      await sendInBackground();
       return;
     }
     if (streaming) return;
@@ -1968,7 +2074,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     // Background route: the user chose background, or the session is busy server-side (a runtime
     // run, or a turn another page started that is still running) -> the message is queued
     if ((mode === 'agent' && bgMode) || (activeSession && isRuntimeActive(runtime[activeSession.id]))) {
-      await handleSendBackground(text, activeAttachments, Boolean(opts?.attachmentsOverride), overrideText === undefined, effectivePlanMode);
+      await sendInBackground();
       return;
     }
     let targetSession = activeSession;
@@ -2499,6 +2605,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       localTurn.current = null;
       setActiveBrowserAction(null);
       if (workspaceMutated) refreshAllWorkspaces(workspacePaths);
+      if (deletedIds.current.has(sessionId)) return;
 
       if (reasoningStartedAt !== null && latestThinkingMs === undefined) {
         latestThinkingMs = Date.now() - reasoningStartedAt;
@@ -2545,9 +2652,12 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         finalMessages = mergedStart.map((m) => (m.id === assistantMsgId ? assistantRecord : ours.get(m.id) ?? m));
         if (!mergedStart.some((m) => m.id === assistantMsgId)) finalMessages.push(assistantRecord);
       }
+      // Changed while the turn ran (a rename, the Persistent switch): the session as it is now, not as it started
+      const shownNow = sessionsRef.current.find((s) => s.id === sessionId);
       persistSession({
         ...targetSession,
-        title: nextTitle,
+        ...(shownNow ? { persistentMode: shownNow.persistentMode, persistentLimits: shownNow.persistentLimits } : {}),
+        title: shownNow?.title ?? nextTitle,
         model: modelId,
         messages: finalMessages,
         plan: mode === 'agent' ? latestPlan : targetSession.plan,
@@ -2582,6 +2692,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     if(operation==='compact')showToast('오래된 대화를 보관하고 요약을 만드는 중이에요…','info');
     try{
       const {session,brief}=await api.changeArchive(activeSession,operation,focus);
+      noteRev(session);
       setSessions(prev=>prev.map(s=>s.id===session.id?session:s));
       if(operation==='restore')showToast('이전 구간을 복원했습니다.','success');
       else if(brief?.ok)showToast(`원문을 보관하고 요약을 만들었어요 (${brief.model}).`,'success');
@@ -2921,34 +3032,12 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     }
   };
 
-  const executeTerminalCommand = async (rawCmd: string, wsOverride?: string) => {
-    const cmd = rawCmd.trim();
-    if (!cmd || termRunning) return;
-    const targetWs = wsOverride || terminalWorkspace || workspacePath;
-    setTermRunning(true);
-    try {
-      const res = await api.runTerminal(targetWs, cmd);
-      setTermHistory((prev) => [
-        ...prev,
-        { workspace: targetWs, cmd, exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr },
-      ]);
-      refreshSingleWorkspace(targetWs);
-    } catch (err: any) {
-      setTermHistory((prev) => [
-        ...prev,
-        { workspace: targetWs, cmd, exitCode: -1, stdout: '', stderr: err.message },
-      ]);
-    } finally {
-      setTermRunning(false);
-    }
-  };
-
-  const handleRunTerminal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cmd = termCmd.trim();
-    if (!cmd || termRunning) return;
-    setTermCmd('');
-    await executeTerminalCommand(cmd);
+  /** Shows the terminal panel in this folder, with a command filled in or (run) started. */
+  const openTerminal = (req: Omit<TerminalRequest, 'id'>) => {
+    setTerminalRequest({ ...req, id: uid() });
+    setRightTab('terminal');
+    if (!isDesktop) setLeftOpen(false);
+    setRightOpen(true);
   };
 
   // =========================================================================
@@ -3019,9 +3108,12 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     if (!nextPath || nextPath === node.path) return;
     try {
       await api.renameEntry(wsRoot, node.path, nextPath);
-      if (openFile && normalizeWsKey(openFile.workspace) === normalizeWsKey(wsRoot) && openFile.path === node.path) {
-        setOpenFile((prev) => (prev ? { ...prev, path: nextPath } : null));
-      }
+      // The open file, or the folder it is in
+      setOpenFile((prev) =>
+        prev && normalizeWsKey(prev.workspace) === normalizeWsKey(wsRoot) && (prev.path === node.path || prev.path.startsWith(`${node.path}/`))
+          ? { ...prev, path: nextPath + prev.path.slice(node.path.length) }
+          : prev
+      );
       await refreshSingleWorkspace(wsRoot);
       showToast(`"${nextPath}"로 변경했습니다.`, 'success');
     } catch (err: any) {
@@ -3220,10 +3312,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           label: '이 폴더에서 PowerShell 열기',
           icon: Terminal,
           onSelect: () => {
-            setTerminalWorkspace(wsRoot);
-            setRightTab('terminal');
-            if (!isDesktop) setLeftOpen(false);
-            setRightOpen(true);
+            openTerminal({ workspace: wsRoot });
           },
         },
         { type: 'separator' },
@@ -3346,10 +3435,16 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
               // PATCH keeps the UUID and records old -> new name in the session ledger
               await api.renameSession(s.id, nextTitle);
               showToast('세션 이름을 변경했습니다 (장부에 기록됨).', 'success');
-            } catch {
-              // Session not stored on the server yet: save it whole (the ledger records it as created)
-              await persistSession({ ...s, title: nextTitle }).catch(() => {});
-              showToast('세션 이름을 변경했습니다.', 'success');
+            } catch (err: any) {
+              try {
+                // Session not stored on the server yet: save it whole (the ledger records it as created)
+                if (!/404|not found|찾을 수 없/i.test(String(err?.message || err))) throw err;
+                await persistSession({ ...s, title: nextTitle });
+                showToast('세션 이름을 변경했습니다.', 'success');
+              } catch (e: any) {
+                setSessions((prev) => prev.map((item) => (item.id === s.id && item.title === nextTitle ? { ...item, title: s.title } : item)));
+                showToast(`세션 이름을 바꾸지 못했습니다: ${e?.message || '오류'}`, 'error');
+              }
             }
           },
         },
@@ -3436,19 +3531,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           label: '세션 삭제',
           icon: Trash2,
           danger: true,
-          onSelect: async () => {
-            const ok = await askConfirm({
-              title: '세션 삭제',
-              message: `"${s.title}" 세션을 삭제할까요?`,
-              confirmText: '삭제',
-              danger: true,
-            });
-            if (!ok) return;
-            setSessions((prev) => prev.filter((item) => item.id !== s.id));
-            if (activeSessionId === s.id) setActiveSessionId(null);
-            await api.deleteSession(s.id).catch(() => {});
-            showToast('세션을 삭제했습니다.', 'info');
-          },
+          onSelect: () => deleteSession(s),
         },
       ],
     });
@@ -3482,8 +3565,13 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       updatedAt: new Date().toISOString(),
     };
     setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
-    await persistSession(updated).catch(() => {});
-    showToast('메시지를 삭제했습니다.', 'info');
+    try {
+      await persistSession(updated);
+      showToast('메시지를 삭제했습니다.', 'info');
+    } catch (err: any) {
+      refetchSession(updated.id);
+      showToast(`메시지를 삭제하지 못했습니다: ${err?.message || '오류'}`, 'error');
+    }
   };
 
   const handleRegenerateAssistantMessage = (msgId: string) => {
@@ -3605,10 +3693,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           label: 'PowerShell 터미널 입력창으로 보내기',
           icon: Terminal,
           onSelect: () => {
-            setTermCmd(code.trim());
-            setRightTab('terminal');
-            if (!isDesktop) setLeftOpen(false);
-            setRightOpen(true);
+            openTerminal({ workspace: workspacePath, command: code.trim() });
             showToast('PowerShell 입력창에 명령어를 넣었습니다.', 'info');
           },
         },
@@ -3623,10 +3708,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
               confirmText: '실행',
             });
             if (!ok) return;
-            setRightTab('terminal');
-            if (!isDesktop) setLeftOpen(false);
-            setRightOpen(true);
-            executeTerminalCommand(singleCmd);
+            openTerminal({ workspace: workspacePath, command: singleCmd, run: true });
           },
         }
       );
@@ -3881,10 +3963,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
               label: 'PowerShell 입력창에 채우기',
               icon: Terminal,
               onSelect: () => {
-                setTerminalWorkspace(resolvedToolWs);
-                setTermCmd(cmd);
-                setRightTab('terminal');
-                setRightOpen(true);
+                openTerminal({ workspace: resolvedToolWs, command: cmd });
               },
             },
           ]
@@ -4078,91 +4157,11 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         {
           label: '파일 닫기',
           icon: X,
-          onSelect: () => setOpenFile(null),
+          onSelect: async () => {
+            if (await mayCloseFile()) setOpenFile(null);
+          },
         },
       ],
-    });
-  };
-
-  const handleTerminalContextMenu = (
-    e: React.MouseEvent,
-    entry?: { workspace: string; cmd: string; exitCode: number; stdout: string; stderr: string }
-  ) => {
-    const activeTermWs = entry?.workspace || terminalWorkspace || workspacePath;
-    const items: ContextMenuItem[] = [];
-    if (entry) {
-      const combinedOut = [entry.stdout, entry.stderr].filter(Boolean).join('\n');
-      items.push(
-        {
-          label: '명령어 다시 실행',
-          icon: Play,
-          disabled: termRunning,
-          onSelect: () => executeTerminalCommand(entry.cmd, entry.workspace),
-        },
-        {
-          label: '명령어 입력창에 채우기',
-          icon: Pencil,
-          onSelect: () => setTermCmd(entry.cmd),
-        },
-        {
-          label: '명령어 복사',
-          icon: Copy,
-          onSelect: () => copyText(entry.cmd, '명령어를 복사했습니다.'),
-        },
-        ...(combinedOut
-          ? [
-              {
-                label: '출력 로그 복사',
-                icon: FileText,
-                onSelect: () => copyText(combinedOut, '터미널 출력을 복사했습니다.'),
-              },
-              {
-                label: '이 출력/오류 AI에게 디버깅 요청',
-                icon: Bug,
-                onSelect: () => {
-                  if (!isDesktop) setRightOpen(false);
-                  queuePromptText(
-                    `PowerShell 명령 \`${entry.cmd}\` 실행 결과(exitCode: ${entry.exitCode})를 분석하고 해결해줘:\n\`\`\`\n${combinedOut.slice(0, 6000)}\n\`\`\``
-                  );
-                },
-              },
-            ]
-          : []),
-        { type: 'separator' }
-      );
-    }
-
-    items.push(
-      {
-        label: '자주 쓰는 명령 실행',
-        icon: Terminal,
-        disabled: termRunning,
-        children: [
-          { label: 'git status', icon: GitBranch, onSelect: () => executeTerminalCommand('git status') },
-          { label: 'git diff --stat', icon: GitBranch, onSelect: () => executeTerminalCommand('git diff --stat') },
-          { label: 'npm run build', icon: Play, onSelect: () => executeTerminalCommand('npm run build') },
-          { label: 'dir (파일 목록)', icon: Folder, onSelect: () => executeTerminalCommand('Get-ChildItem') },
-        ],
-      },
-      {
-        label: '현재 터미널 경로 복사',
-        icon: Copy,
-        onSelect: () => copyText(activeTermWs, '터미널 작업 경로를 복사했습니다.'),
-      },
-      { type: 'separator' },
-      {
-        label: '터미널 기록 지우기',
-        icon: Eraser,
-        danger: true,
-        disabled: termHistory.length === 0,
-        onSelect: () => setTermHistory([]),
-      }
-    );
-
-    openContextMenu(e, {
-      title: entry ? `PS> ${entry.cmd}` : 'Windows PowerShell',
-      subtitle: activeTermWs,
-      items,
     });
   };
 
@@ -4381,6 +4380,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     <div
       className="flex h-full w-full overflow-hidden relative"
       onDragOver={(e) => {
+        // Only files: dragging selected text into the message box stays the browser's
+        if (!e.dataTransfer.types.includes('Files')) return;
         e.preventDefault();
         setDragOver(true);
       }}
@@ -4388,9 +4389,10 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         if (e.currentTarget === e.target) setDragOver(false);
       }}
       onDrop={(e) => {
-        e.preventDefault();
         setDragOver(false);
-        if (e.dataTransfer.files?.length) handleFilesSelected(e.dataTransfer.files);
+        if (!e.dataTransfer.files?.length) return;
+        e.preventDefault();
+        handleFilesSelected(e.dataTransfer.files);
       }}
     >
       {/* Drag-and-drop Overlay */}
@@ -4398,11 +4400,6 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         <div
           className="fixed inset-0 z-50 bg-[#0a0b0f]/85 backdrop-blur-md flex items-center justify-center p-8"
           onDragLeave={() => setDragOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDragOver(false);
-            if (e.dataTransfer.files?.length) handleFilesSelected(e.dataTransfer.files);
-          }}
         >
           <div className="border-2 border-dashed border-indigo-400/70 rounded-3xl px-14 py-12 text-center bg-indigo-500/10">
             <Sparkles className="w-10 h-10 text-indigo-300 mx-auto mb-3" />
@@ -4779,7 +4776,7 @@ UUID: ${s.id}`}
                           type="button"
                           title="삭제"
                           aria-label={`${s.title} 삭제`}
-                          onClick={(e) => handleDeleteSession(s.id, e)}
+                          onClick={(e) => handleDeleteSession(s, e)}
                           className="opacity-100 md:opacity-0 md:group-hover:opacity-100 inline-flex items-center justify-center min-w-6 min-h-6 p-1 rounded-lg hover:bg-rose-500/20 text-slate-500 hover:text-rose-300 cursor-pointer"
                         >
                           <Trash2 aria-hidden className="w-3 h-3" />
@@ -5042,8 +5039,12 @@ UUID: ${s.id}`}
                   size="sm"
                   value={permissionMode}
                   onValueChange={(next) => {
+                    const was = permissionMode;
                     setPermissionMode(next);
-                    api.saveSettings({ permissionMode: next }).catch(() => {});
+                    api.saveSettings({ permissionMode: next }).then(onSettingsChange).catch(() => {
+                      setPermissionMode(was);
+                      showToast('권한 모드를 저장하지 못했습니다.', 'error');
+                    });
                   }}
                   options={(
                     [
@@ -5603,7 +5604,16 @@ UUID: ${s.id}`}
                 // Until the runtime state arrived nobody can tell a dead approval from a waiting one
                 const approvalsLive = sessionLive || !(runtimeReady && runtimeConnected);
                 return msgs.map((msg) => (
-                  <React.Fragment key={msg.id}>
+                  <ErrorBoundary
+                    key={msg.id}
+                    resetKey={msg}
+                    fallback={(error) => (
+                      <div role="alert" className="my-2 p-3.5 rounded-xl border border-rose-500/30 bg-rose-500/12 text-xs text-rose-300 space-y-2">
+                        <div>이 메시지를 표시하지 못했습니다: {error.message}</div>
+                        <pre className="whitespace-pre-wrap break-words text-slate-300 max-h-80 overflow-auto">{String(msg.content ?? '')}</pre>
+                      </div>
+                    )}
+                  >
                   <MessageBubble
                     msg={msg}
                     isStreaming={
@@ -5623,7 +5633,7 @@ UUID: ${s.id}`}
                     expiredApprovals={expiredApprovals}
                     {...messageActions}
                   />
-                  </React.Fragment>
+                  </ErrorBoundary>
                 ));
               })()
             )}
@@ -6456,6 +6466,8 @@ UUID: ${s.id}`}
               <StreamingTerminalPanel
                 workspaces={workspacePaths}
                 defaultWorkspace={workspacePath}
+                request={terminalRequest}
+                onRequestTaken={() => setTerminalRequest(null)}
                 onSendPrompt={(promptText) => {
                   if (!isDesktop) setRightOpen(false);
                   queuePromptText(promptText);

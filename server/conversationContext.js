@@ -1,4 +1,5 @@
 import {expression,normalize} from './memoryIndex.js';
+import {collapseTurns,stripTurnContext} from './turnWire.js';
 
 // Keep source roles in the model request. Only model-facing copies are reduced.
 import {isDecision,protectedLines,countText,recalledPrefix,decisionEvent,newLedger,addDecision,selectDecisions,guidanceView} from './memoryDecisions.js';
@@ -9,7 +10,7 @@ export const historyPrefix='[Earlier conversation excerpts';
 export const messageCost=m=>6+(typeof m.content==='string'?countText(m.content):
   Array.isArray(m.content)?m.content.reduce((n,p)=>n+(p.type==='text'?countText(p.text):1000),0):0)
   + (m.tool_calls||m.reasoning_details||m.reasoning_content?countText(JSON.stringify([m.tool_calls,m.reasoning_details,m.reasoning_content])):0);
-const textOf=m=>typeof m.content==='string'?m.content:m.content?.find?.(p=>p.type==='text')?.text||'';
+const textOf=m=>stripTurnContext(typeof m.content==='string'?m.content:m.content?.find?.(p=>p.type==='text')?.text||'');
 export function searchTopic(latest,prior=[]){
   const t=String(latest||'').trim();
   if(t.length>80||!/(^계속|그대로|이어서|이전|재개|진행해|그거|아까|앞서|그렇게|^다음(?:\s*(?:단계|작업|차례|항목|요청|진행|계속)|[.!?]?\s*$)|방금|\b(?:that|earlier|previous|continue|proceed|resume|it)\b)/i.test(t))return t;
@@ -182,6 +183,9 @@ export function fitHistory(messages,end,tools,limit,maxTokens,force=false){
   // saw ~70k and kept repeating fixed mistakes. Size is managed by compaction (/compact, threshold).
   const desired=budget;
   if(!force&&total<=desired)return {end,total,budget,changed:false};
+  // Recorded turns (native tool calls) are retold as text first: trimming works message by message
+  const retold=collapseTurns(messages,end);
+  if(retold.changed)return {...fitHistory(messages,retold.end,tools,limit,maxTokens,force),before:total,changed:true};
   const old=messages.slice(0,end);
   const last=old.findLastIndex(m=>m.role==='user');
   const first=old.findIndex(m=>m.role==='user');

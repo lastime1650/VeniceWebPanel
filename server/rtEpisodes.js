@@ -6,10 +6,9 @@
 //  · 떠올리기: 상대가 말하는 동안(/api/rt/listen) 그 말로 미리 찾아 둠 → 대답(/api/rt/chat) 때 지연 없이 사용
 //      임베딩(Venice text-embedding-multilingual-e5, 거의 무료)이 있으면 의미로, 없으면 글자 두 자 묶음 겹침으로
 //  · 지금 통화에서 나온 장면은 이미 대화 기록에 있으므로 떠올리지 않음 (지난 통화의 장면만)
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR } from './config.js';
+import { readJsonDurable, removeJsonFile, writeJsonSync } from './config.js';
 import { scopedId, scopedDir } from './rtScope.js';
 import { getBaseUrl, getAuthHeaders } from './venice.js';
 
@@ -25,8 +24,7 @@ const fileOf = (id) => path.join(dir(), `${id}.episodes.json`);
 function load(persona) {
   const id = idOf(persona);
   if (cache.has(id)) return cache.get(id);
-  let list = [];
-  try { list = JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { /* 처음 */ }
+  const list = readJsonDurable(fileOf(id), [], Array.isArray);
   cache.set(id, list);
   return list;
 }
@@ -34,10 +32,7 @@ function load(persona) {
 function save(persona, list) {
   const id = idOf(persona);
   cache.set(id, list);
-  fs.mkdirSync(dir(), { recursive: true });
-  const tmp = `${fileOf(id)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(list));
-  fs.renameSync(tmp, fileOf(id));
+  writeJsonSync(fileOf(id), list);
 }
 
 /** 글자 두 자 묶음 (공백·문장부호 제외) — 한국어는 형태소 분석 없이도 꽤 잘 맞음 ("부산", "면접", "강아지") */
@@ -93,17 +88,21 @@ export function addEpisodes(persona, texts) {
   while (list.length > MAX) list.splice(Math.floor(Math.random() * list.length * 0.5), 1); // 오래된 쪽에서 하나씩
   save(persona, list);
   embed(fresh.map((e) => e.text)).then((vs) => {
+    if (cache.get(idOf(persona)) !== list) return; // 그사이 기억을 지웠음: 되살리지 않음
     fresh.forEach((e, i) => { e.emb = vs[i]; });
     save(persona, list);
   }).catch(() => { /* 임베딩 없이도 글자 겹침으로 떠올림 */ });
 }
 
 /** 장면 기억 전부 지우기 ("기억 지우기") */
+/** 백업을 복원한 뒤: 파일에서 다시 읽게 */
+export function reloadEpisodes() { cache.clear(); }
+
 export function clearEpisodes(persona) {
   const id = idOf(persona);
   cache.set(id, []);
   pending.delete(id);
-  try { fs.unlinkSync(fileOf(id)); } catch { /* 없음 */ }
+  removeJsonFile(fileOf(id));
 }
 
 /** 날짜 차이를 달력 기준으로 (어제 밤 11시 일은 오늘 아침에 "어제") */

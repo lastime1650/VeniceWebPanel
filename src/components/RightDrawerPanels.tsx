@@ -14,6 +14,7 @@ import {
   History,
 } from 'lucide-react';
 import { api } from '../api';
+import { onLive } from '../liveEvents';
 import type { BackgroundProcessInfo, CheckpointSummary } from '../types';
 import { DiffBlock } from './MarkdownRenderer';
 import { useContextMenu } from './ContextMenu';
@@ -201,28 +202,18 @@ export const ProcessesPanel: React.FC<{
 
   // Real-time SSE subscription for processes + logs
   useEffect(() => {
-    const es = new EventSource('/api/processes/stream');
-    es.addEventListener('list', (evt) => {
-      try {
-        const data = JSON.parse((evt as MessageEvent).data) as { processes: BackgroundProcessInfo[] };
-        setProcesses(data.processes || []);
-      } catch {}
-    });
-    es.addEventListener('log', (evt) => {
-      try {
-        const data = JSON.parse((evt as MessageEvent).data) as {
-          id: string;
-          entry: { time: string; stream: 'stdout' | 'stderr'; text: string };
-        };
+    const offs = [
+      onLive('proc_list', (data: { processes?: BackgroundProcessInfo[] }) => setProcesses(data?.processes || [])),
+      onLive('proc_log', (data: { id: string; entry: { time: string; stream: 'stdout' | 'stderr'; text: string } }) => {
         setSelectedId((curr) => {
           if (curr === data.id) {
             setLogs((prev) => [...prev.slice(-240), data.entry]);
           }
           return curr;
         });
-      } catch {}
-    });
-    return () => es.close();
+      }),
+    ];
+    return () => offs.forEach((off) => off());
   }, []);
 
   useEffect(() => {

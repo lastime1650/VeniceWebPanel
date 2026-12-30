@@ -18,41 +18,21 @@ import {
   X,
 } from 'lucide-react';
 import { api } from '../api';
+import { onLive } from '../liveEvents';
 import type { AgentPlanState, ChatMessage, ChatSession, RuntimeSessionView, SessionLedgerEntry, ToolEventItem } from '../types';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { keepInputPlaces } from './messageTimeline';
 import { OUTCOME_META, OutcomeBadge, runtimeOutcomeKey } from './AgentRunStatus';
 
-// ---------------------------------------------------------------------------
-// IDs: every new session is a UUID v4. crypto.randomUUID needs a secure context, which the
-// Tailscale plain-HTTP address is not, so fall back to getRandomValues (allowed everywhere).
-// ---------------------------------------------------------------------------
-export function newSessionId(): string {
-  const c: Crypto | undefined = typeof crypto !== 'undefined' ? crypto : undefined;
-  if (c && typeof (c as any).randomUUID === 'function') {
-    try {
-      return (c as any).randomUUID();
-    } catch {}
-  }
-  const b = new Uint8Array(16);
-  if (c?.getRandomValues) c.getRandomValues(b);
-  else for (let i = 0; i < 16; i++) b[i] = Math.floor(Math.random() * 256);
-  b[6] = (b[6] & 0x0f) | 0x40;
-  b[8] = (b[8] & 0x3f) | 0x80;
-  const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
-  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
-}
+export { newSessionId, RUNTIME_CLIENT_ID } from '../clientId';
 
 export const shortId = (id: string) => String(id || '').slice(0, 8);
-
-/** Identifies this page to the server: the page streaming a turn is not sent snapshots of it. */
-export const RUNTIME_CLIENT_ID = newSessionId();
 
 export const isRuntimeActive = (v?: RuntimeSessionView | null) => Boolean(v && (v.status === 'running' || v.status === 'queued'));
 
 // ---------------------------------------------------------------------------
-// Runtime event subscription (SSE). EventSource reconnects by itself; a fresh `state` snapshot is
-// sent on every (re)connect, so the map is replaced rather than patched then.
+// Runtime events, from the page's shared stream (liveEvents.ts). A fresh `state` snapshot is sent on every
+// (re)connect, so the map is replaced rather than patched then.
 // ---------------------------------------------------------------------------
 export interface RuntimeSnapshotEvent {
   sessionId: string;
@@ -78,72 +58,33 @@ export function useSessionRuntime(handlers: {
   ref.current = handlers;
 
   useEffect(() => {
-    let es: EventSource | null = null;
-    let closed = false;
-    let stateCount = 0;
-    const parse = (ev: MessageEvent) => {
-      try {
-        return JSON.parse(ev.data);
-      } catch {
-        return null;
-      }
-    };
-    const open = () => {
-      if (closed) return;
-      es = new EventSource(`/api/runtime/events?client=${encodeURIComponent(RUNTIME_CLIENT_ID)}`);
-      es.onopen = () => setConnected(true);
-      es.onerror = () => setConnected(false);
-      es.addEventListener('state', (ev) => {
-        const d = parse(ev as MessageEvent);
-        if (!d?.sessions) return;
+    const offs = [
+      onLive('connected', setConnected),
+      onLive('state', (d) => {
         const map: Record<string, RuntimeSessionView> = {};
         for (const v of d.sessions as RuntimeSessionView[]) if (v) map[v.id] = v;
         setRuntime(map);
         setReady(true);
-        // Every reconnect starts with a fresh state: snapshots / saves sent meanwhile were missed
-        if (stateCount++ > 0) ref.current.onResync?.();
-      });
-      es.addEventListener('status', (ev) => {
-        const v = parse(ev as MessageEvent) as RuntimeSessionView | null;
+      }),
+      // After a reconnect or a return from the background: snapshots / saves sent meanwhile were missed
+      onLive('resync', () => ref.current.onResync?.()),
+      onLive('status', (v: RuntimeSessionView | null) => {
         if (v?.id) setRuntime((prev) => ({ ...prev, [v.id]: v }));
-      });
-      es.addEventListener('snapshot', (ev) => {
-        const d = parse(ev as MessageEvent);
+      }),
+      onLive('snapshot', (d) => {
         if (d?.sessionId) ref.current.onSnapshot(d);
-      });
-      es.addEventListener('session_saved', (ev) => {
-        const d = parse(ev as MessageEvent);
+      }),
+      onLive('session_saved', (d) => {
         if (d?.sessionId) ref.current.onSessionSaved(d.sessionId);
-      });
-      es.addEventListener('session_created', (ev) => {
-        const d = parse(ev as MessageEvent);
+      }),
+      onLive('session_created', (d) => {
         if (d?.session?.id) ref.current.onSessionCreated(d.session);
-      });
-      es.addEventListener('report', (ev) => {
-        const d = parse(ev as MessageEvent);
+      }),
+      onLive('report', (d) => {
         if (d?.parentId) ref.current.onReport?.(d);
-      });
-    };
-    open();
-    // Mobile browsers suspend background pages: the stream may be dead (CLOSED) or just stale.
-    const onVisible = () => {
-      if (document.visibilityState !== 'visible' || closed) return;
-      if (!es || es.readyState === EventSource.CLOSED) {
-        es?.close();
-        stateCount = Math.max(stateCount, 1); // the reopened stream's state counts as a resync
-        open();
-      } else {
-        ref.current.onResync?.();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    window.addEventListener('pageshow', onVisible);
-    return () => {
-      closed = true;
-      document.removeEventListener('visibilitychange', onVisible);
-      window.removeEventListener('pageshow', onVisible);
-      es?.close();
-    };
+      }),
+    ];
+    return () => offs.forEach((off) => off());
   }, []);
 
   // A suspended EventSource can miss the last status after a stop request.

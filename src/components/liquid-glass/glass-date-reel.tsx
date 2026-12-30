@@ -515,9 +515,12 @@ function ReelRow({
       // A value past a reel that ends (a year typed outside its wheel) holds the reel at its end.
       const want = reel.spec.cyclic ? index(reel.spec, s.value) : Math.max(0, Math.min(reel.spec.count - 1, index(reel.spec, s.value)))
       const current = reel.spec.cyclic ? mod(reel.target, reel.spec.count) : reel.target
+      const same = reel.value === s.value
       reel.value = s.value
       if (want === current) continue
       if (reel.motion === 'drag') continue
+      // Still turning to an entry the user chose, while another reel landed: it hands that entry over itself
+      if (reel.commit && same) continue
       let to = want
       if (reel.spec.cyclic) {
         const n = reel.spec.count

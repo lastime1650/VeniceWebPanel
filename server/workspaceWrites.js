@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {untilAborted} from './runGuard.js';
 
 // Serialize nested and aliased roots as well as identical roots, including undo.
 // Promise dependencies only point to older reservations, avoiding lock cycles.
@@ -12,14 +13,14 @@ function rootKey(root){
   return fileKey(fs.realpathSync.native(root));
 }
 const contains=(a,b)=>a===b||b.startsWith(a.endsWith(path.sep)?a:a+path.sep);
-export async function withWorkspaceWrite(roots,fn){
+export async function withWorkspaceWrite(roots,fn,signal){
   const paths=[...new Set([roots].flat().map(rootKey))];
   const blockers=[...reservations].filter(r=>r.paths.some(a=>paths.some(b=>contains(a,b)||contains(b,a))));
   let release;
   const reservation={paths,done:new Promise(resolve=>{release=resolve})};
   reservations.add(reservation);
   try{
-    await Promise.all(blockers.map(r=>r.done));
+    await untilAborted(Promise.all(blockers.map(r=>r.done)),signal); // Stop also ends the wait for another session's write
     return await fn();
   }finally{
     reservations.delete(reservation);

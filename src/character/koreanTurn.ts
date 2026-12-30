@@ -9,6 +9,15 @@ const CONNECTIVE_END = /(고|서|는데|은데|인데|던데|ㄴ데|니까|으�
 // 종결어미 → 끝났을 가능성 높음
 const FINAL_END = /(라|워|봐|줘|돼|써|와|요|죠|다|까|니|냐|네|래|자|지|야|어|아|여|군|구나|걸|게|대|해|함|임|음|ㅋ|ㅎ)$/;
 
+// 종결어미와 끝 글자가 같은 연결어미·조사 ("비가 오니까", "집에 가자마자", "친구에게", "그게 아니라") → FINAL_END보다 먼저 본다
+//  "-ㅂ니까"(합니까·먹습니까)는 묻는 말의 끝, "왔나 보다"·"왔나보다"는 혼잣말의 끝이라 제외
+const LONG_CONNECTIVE = /(자마자|에게|아니라|느라|[^나가까]보다)$/;
+const becauseEnd = (w: string) => {
+  if (!/니까$/.test(w)) return false;
+  const prev = w.charCodeAt(w.length - 3) - 0xac00; // '니까' 앞 글자의 받침이 ㅂ(17)이면 "-ㅂ니까"
+  return !(prev >= 0 && prev < 11172 && prev % 28 === 17);
+};
+
 export function koreanEndingHint(raw: string): EndingHint {
   const text = raw.trim();
   if (!text) return 'unknown';
@@ -18,6 +27,7 @@ export function koreanEndingHint(raw: string): EndingHint {
   const t = text.replace(/[.。\s]+$/, '');
   if (FILLER_END.test(t)) return 'incomplete';
   const last = t.split(/\s+/).pop() || '';
+  if (LONG_CONNECTIVE.test(last) || becauseEnd(last)) return 'incomplete';
   if (FINAL_END.test(last) && !/(서|고)$/.test(last)) return 'complete';
   if (CONNECTIVE_END.test(last)) return 'incomplete';
   return 'unknown';

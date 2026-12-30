@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   KeyRound,
   CheckCircle2,
@@ -108,39 +108,41 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [liteGlass, setLiteGlass] = useState(() => glassPrefs.lite());
   const [sweepOn, setSweepOn] = useState(() => glassPrefs.sweep());
 
+  // A setting changed elsewhere is taken over; what is being edited here stays. `null` = take everything over (saved).
+  const seen = useRef<PublicSettings | null>(settings);
   useEffect(() => {
-    setDefaultChatModel(settings.defaultChatModel);
-    setDefaultAgentModel(settings.defaultAgentModel);
-    setWorkspacePath(settings.workspacePath);
-    setPermissionMode(settings.permissionMode);
-    setIncludeVenicePrompt(settings.includeVeniceSystemPrompt);
-    setBrowserMode(settings.browserMode || 'cdp');
-    setBrowserCdpUrl(settings.browserCdpUrl || 'http://127.0.0.1:9222');
-    setBrowserHeadless(settings.browserHeadless === true);
-    setBrowserAdblock(settings.browserAdblock !== false);
-    setAutoInjectMemory(settings.autoInjectMemory !== false);
-    setNotificationsEnabled(settings.notificationsEnabled !== false);
-    setAutoVoiceTts(Boolean(settings.autoVoiceTts));
-    setDesktopControlEnabled(settings.desktopControlEnabled !== false);
-    setHooksEnabled(settings.hooksEnabled !== false);
-    setSmartRouterEnabled(Boolean(settings.smartRouterEnabled));
-    setDailyBudgetUsd(settings.dailyBudgetUsd ?? 5);
-    setDailyBudgetEnforced(settings.dailyBudgetEnforced === true);
-    setCompactBrief(settings.compactBrief !== false);
-    setCompactModel(settings.compactModel || '');
-    setSuggestEnabled(settings.suggestEnabled !== false);
-    setAgentStepText(String(settings.agentStepLimit ?? 512));
-    setAutoCompactText(settings.autoCompactTokens == null ? '' : String(Math.round(settings.autoCompactTokens / 1000)));
-    setPersistentStepText(String(settings.persistentStepLimit ?? 0));
-    setSuggestModel(settings.suggestModel || '');
-    setTelegramChatId(settings.telegramChatId || '');
-    setTelegramNotifyOnComplete(Boolean(settings.telegramNotifyOnComplete));
-    setTelegramPollingEnabled(Boolean(settings.telegramPollingEnabled));
-    setDiscordNotifyOnComplete(Boolean(settings.discordNotifyOnComplete));
-  }, [settings]);
-
-  useEffect(() => {
-    setBudgetText(String(settings.dailyBudgetUsd ?? 5));
+    const was = seen.current;
+    seen.current = settings;
+    const moved = (key: keyof PublicSettings) => !was || JSON.stringify(was[key]) !== JSON.stringify(settings[key]);
+    if (moved('defaultChatModel')) setDefaultChatModel(settings.defaultChatModel);
+    if (moved('defaultAgentModel')) setDefaultAgentModel(settings.defaultAgentModel);
+    if (moved('workspacePath')) setWorkspacePath(settings.workspacePath);
+    if (moved('permissionMode')) setPermissionMode(settings.permissionMode);
+    if (moved('includeVeniceSystemPrompt')) setIncludeVenicePrompt(settings.includeVeniceSystemPrompt);
+    if (moved('browserMode')) setBrowserMode(settings.browserMode || 'cdp');
+    if (moved('browserCdpUrl')) setBrowserCdpUrl(settings.browserCdpUrl || 'http://127.0.0.1:9222');
+    if (moved('browserHeadless')) setBrowserHeadless(settings.browserHeadless === true);
+    if (moved('browserAdblock')) setBrowserAdblock(settings.browserAdblock !== false);
+    if (moved('autoInjectMemory')) setAutoInjectMemory(settings.autoInjectMemory !== false);
+    if (moved('notificationsEnabled')) setNotificationsEnabled(settings.notificationsEnabled !== false);
+    if (moved('autoVoiceTts')) setAutoVoiceTts(Boolean(settings.autoVoiceTts));
+    if (moved('desktopControlEnabled')) setDesktopControlEnabled(settings.desktopControlEnabled !== false);
+    if (moved('hooksEnabled')) setHooksEnabled(settings.hooksEnabled !== false);
+    if (moved('smartRouterEnabled')) setSmartRouterEnabled(Boolean(settings.smartRouterEnabled));
+    if (moved('dailyBudgetUsd')) setDailyBudgetUsd(settings.dailyBudgetUsd ?? 5);
+    if (moved('dailyBudgetEnforced')) setDailyBudgetEnforced(settings.dailyBudgetEnforced === true);
+    if (moved('compactBrief')) setCompactBrief(settings.compactBrief !== false);
+    if (moved('compactModel')) setCompactModel(settings.compactModel || '');
+    if (moved('suggestEnabled')) setSuggestEnabled(settings.suggestEnabled !== false);
+    if (moved('agentStepLimit')) setAgentStepText(String(settings.agentStepLimit ?? 512));
+    if (moved('autoCompactTokens')) setAutoCompactText(settings.autoCompactTokens == null ? '' : String(Math.round(settings.autoCompactTokens / 1000)));
+    if (moved('persistentStepLimit')) setPersistentStepText(String(settings.persistentStepLimit ?? 0));
+    if (moved('suggestModel')) setSuggestModel(settings.suggestModel || '');
+    if (moved('telegramChatId')) setTelegramChatId(settings.telegramChatId || '');
+    if (moved('telegramNotifyOnComplete')) setTelegramNotifyOnComplete(Boolean(settings.telegramNotifyOnComplete));
+    if (moved('telegramPollingEnabled')) setTelegramPollingEnabled(Boolean(settings.telegramPollingEnabled));
+    if (moved('discordNotifyOnComplete')) setDiscordNotifyOnComplete(Boolean(settings.discordNotifyOnComplete));
+    if (moved('dailyBudgetUsd')) setBudgetText(String(settings.dailyBudgetUsd ?? 5));
   }, [settings]);
 
   const dedupePaths = (paths: string[]) => {
@@ -195,10 +197,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         telegramPollingEnabled,
         discordNotifyOnComplete,
       };
+      // Only what differs from the stored settings: another screen or device may have changed the rest meanwhile
+      for (const key of Object.keys(patch)) {
+        if (JSON.stringify(patch[key]) === JSON.stringify((settings as Record<string, any>)[key])) delete patch[key];
+      }
       if (apiKeyInput.trim()) patch.apiKey = apiKeyInput.trim();
       if (telegramBotToken.trim()) patch.telegramBotToken = telegramBotToken.trim();
       if (discordWebhookUrl.trim()) patch.discordWebhookUrl = discordWebhookUrl.trim();
       const updated = await api.saveSettings(patch);
+      seen.current = null;
       onSettingsChange(updated);
       setApiKeyInput('');
       setTelegramBotToken('');
@@ -547,7 +554,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
               {([
                 ['에이전트 단계 한도', '한 번 실행에서 모델 요청 횟수. 닿으면 진행 요약 후 일시 중지 · 0~999, 0은 무제한 (기본 512)', agentStepText, setAgentStepText, 999],
-                ['Persistent 단계 한도', 'Persistent 실행은 시간·토큰·단계 한도 없이 항상 무제한으로 실행됩니다', persistentStepText, setPersistentStepText, 9999],
+                ['Persistent 단계 한도', 'Persistent 실행 한 번에서 모델 요청 횟수. 닿으면 진행 요약 후 일시 중지 · 0~9999, 0은 무제한 (기본 0)', persistentStepText, setPersistentStepText, 9999],
                 ['전역 자동 압축 컨텍스트 한도 (K)', '1K = 1,000토큰 · 세션마다 이 값과 고른 모델의 상한 중 작은 값을 써요 (모델을 바꾸면 바로 다시 맞춤) · 비우면 모델 상한, 0은 끄기 · 세션별 값은 채팅창 컨텍스트 창에서', autoCompactText, setAutoCompactText, 10000],
               ] as const).map(([label, hint, text, setText, max]) => (
                 <div key={label} className="flex items-center justify-between gap-3 px-3.5 py-2 rounded-xl bg-[#1e2029]/45 border border-white/[0.08]">

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef } from 'react'
 
+import { glassFailure } from './failure'
 import type { GlassViewHandle, GlassViewSpec, GlassViewStats } from './runtime'
 
 /**
@@ -26,7 +27,10 @@ export function useGlassCanvas(spec: GlassViewSpec) {
         if (disposed) view.dispose()
         else handle.current = view
       })
-      .catch((error) => console.warn('Liquid glass renderer unavailable', error))
+      .catch((error) => {
+        console.warn('Liquid glass renderer unavailable', error)
+        glassFailure.report()
+      })
     return () => {
       disposed = true
       handle.current?.dispose()

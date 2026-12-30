@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DATA_DIR } from './config.js';
 
 const fields = new Set((
-  'messages role content name tool_calls function arguments id tool_call_id index type text summary data ' +
+  'prompt_cache_key messages role content name tool_calls function arguments id tool_call_id index type text summary data ' +
   'image_url audio_url video_url input_audio url detail reasoning_details reasoning_content thought_signature ' +
   'response_format json_schema schema required properties additionalProperties strict ' +
   'tools tool_choice parallel_tool_calls model max_completion_tokens max_tokens stream stream_options include_usage ' +

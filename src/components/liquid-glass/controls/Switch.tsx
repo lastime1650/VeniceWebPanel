@@ -9,8 +9,7 @@ import { useId, useRef, type PointerEvent } from 'react'
 import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, saturate, sliderOptics, stepSpring, type Spring } from './glass/physics'
 import { useGlassCanvas } from './glass/useGlassCanvas'
-import { focusRing, useSyncedState, type Theme } from './shared'
-import { glassPrefs } from '../../../glass/prefs'
+import { focusRing, usePlainControl, useSyncedState, type Theme } from './shared'
 
 export type SwitchProps = {
   checked?: boolean
@@ -41,7 +40,7 @@ const heights = { sm: 22, md: 28, lg: 36 }
 const FLICK = { speed: 0.11, window: 80 }
 
 export function Switch(props: SwitchProps) {
-  if (glassPrefs.lite()) return <LiteSwitch {...props} />
+  if (usePlainControl()) return <LiteSwitch {...props} />
   return <GlassSwitch {...props} />
 }
 
@@ -218,6 +217,8 @@ function GlassSwitch({
     const next = !d.moved ? !on : Math.abs(speed) >= FLICK.speed ? speed > 0 : (s.dragPos ?? 0) > 0.5
     s.dragPos = null
     pointerToggled.current = true
+    // No click follows when the pointer was let go off the switch: the next key or label click counts again
+    setTimeout(() => (pointerToggled.current = false), 400)
     setOn(next)
   }
 
@@ -237,6 +238,7 @@ function GlassSwitch({
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
+      onKeyDownCapture={() => (pointerToggled.current = false)}
       className={`relative shrink-0 cursor-pointer touch-none rounded-full disabled:cursor-not-allowed disabled:opacity-40 ${focusRing}`}
       style={{ width: w, height: h }}
     >

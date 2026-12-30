@@ -137,6 +137,9 @@ export class StreetScenario {
   /** 지금 하는 일(이동·폰 세우기·동작·폰 줍기)을 시작한 대답 번호 — 같은 대답의 다음 명령은 이게 끝난 뒤로 */
   private busyReply = -1;
   private propping = false;
+  /** 폰을 세우고 뒤로 물러나는 이동 — 이게 다른 일로 취소되면 propping도 풀어야 함 */
+  private propNav: Nav | null = null;
+  private pickRetry = 0;
   /** 동작 클립을 받는 중 (아직 재생 전) */
   private actLoading = false;
   /** 상대가 방금 한 말 — 걸어서/뛰어서처럼 말한 방식을 지키는 데 씀 */
@@ -336,7 +339,8 @@ export class StreetScenario {
     }
     if (this.down && verb === 'stand') { if (this.down.phase === 'lie') this.down.next = Math.min(this.down.next, this.t + 0.4); return true; }
     // 폰을 세워 둔 채 다른 데로 가라고 하면: 하던 동작을 멈추고 먼저 폰을 들고
-    if (this.phone?.propped && /^(go|walk|run|back|side|stroll|sit|가기|걷기|뛰기)$/.test(verb)) { this.behavior.stopAction(); this.afterUp = s; this.goPickPhone(); return true; }
+    // (떨어뜨린 폰도 마찬가지 — 이미 주우러 가는 중이면 그대로 두고 그 뒤에)
+    if (this.phone?.resting && /^(go|walk|run|back|side|stroll|sit|가기|걷기|뛰기)$/.test(verb)) { this.behavior.stopAction(); this.afterUp = s; if (!this.nav?.pickup && this.pickupAt < 0) this.goPickPhone(); return true; }
     // 몸을 움직이는 명령이 오면 하던 동작은 멈춤
     if (this.behavior.actionActive && /^(go|walk|run|back|side|turn|face|sit|squat|kneel|sitground|lie|stand|stop|stroll|가기|걷기|뛰기)$/.test(verb)) this.behavior.stopAction();
     const num = (() => { const m = arg.match(/(\d+(?:\.\d+)?)\s*(m|미터|걸음|발짝|발자국|보)?/); if (!m) return null; const n = parseFloat(m[1]); return /걸음|발짝|발자국|보/.test(m[2] ?? '') ? n * 0.6 : n; })();
@@ -457,7 +461,7 @@ export class StreetScenario {
       case 'cue': { const ok = this.startAction(arg, undefined, 4.5); if (ok) this.busyReply = fromReply ? this.replyId : -1; return ok; }
       case 'style': case '걸음': case '걸음걸이': return this.setGaitStyle(arg);
       case 'phone': case '폰': {
-        if (/들|줍|잡|가져|pick|up/.test(arg)) { if (this.phone?.propped) { b.stopAction(); this.goPickPhone(); this.busyReply = fromReply ? this.replyId : -1; } return true; }
+        if (/들|줍|잡|가져|pick|up/.test(arg)) { if (this.phone?.resting && !this.nav?.pickup && this.pickupAt < 0) { b.stopAction(); this.goPickPhone(); this.busyReply = fromReply ? this.replyId : -1; } return true; }
         if (this.phone) return true;
         this.propPhone(() => {});
         this.busyReply = fromReply ? this.replyId : -1;
@@ -765,6 +769,7 @@ export class StreetScenario {
     const stop = Math.max(0, d - 0.32);
     const tgt = d > 0.4 ? { x: p.x + (dx / d) * stop, z: p.z + (dz / d) * stop } : { x: p.x, z: p.z };
     this.nav = { pts: [tgt], gait: 'walk', label: '떨어진 폰', face: headingOf(dx, dz), pickup: true };
+    this.pickRetry = this.t + 2.5;
   }
 
   // ── 모션 라이브러리
@@ -907,7 +912,7 @@ export class StreetScenario {
       this.proppedIdle = this.t;
       this.later(0.8, () => {
         if (this.down) { this.propping = false; return; }
-        this.nav = { pts: [stand], gait: 'back', face: headingOf(spot.x - stand.x, spot.z - stand.z), label: '세워 둔 폰 앞', onArrive: () => { this.proppedIdle = this.t; this.propping = false; then(); this.runQueued(0.3); } };
+        this.nav = this.propNav = { pts: [stand], gait: 'back', face: headingOf(spot.x - stand.x, spot.z - stand.z), label: '세워 둔 폰 앞', onArrive: () => { this.proppedIdle = this.t; this.propping = false; then(); this.runQueued(0.3); } };
       });
     });
   }
@@ -1159,6 +1164,11 @@ export class StreetScenario {
       this.heading = this.headingGoal = h0 + ar.yaw;
       this.headingVel.v = 0;
     }
+    // 폰을 세우고 물러나던 이동이 취소됨 (멈춤·다른 데로 감·차를 피함) → 세우기는 거기서 끝
+    if (this.propNav && this.nav !== this.propNav) { this.propNav = null; this.propping = false; this.proppedIdle = this.t; this.runQueued(0.3); }
+    // 떨어뜨린 폰: 주우러 가던 길이 끊겼으면(차를 피함·다른 명령) 잠시 뒤 다시 주우러 감
+    if (this.nav?.pickup) this.pickRetry = this.t + 2.5;
+    else if (this.phone?.resting && !this.phone.propped && !this.nav && !this.down && !b.actionActive && this.pickupAt < 0 && this.t > this.pickRetry) this.goPickPhone();
     // 세워 둔 폰: 한동안 아무것도 안 하면 다시 집어 듦
     if (this.phone?.propped && !b.actionClip && !this.nav && !this.propping && !this.queue.length && this.pickupAt < 0 && !this.down && this.t - this.proppedIdle > 4.5) this.goPickPhone();
     // 방향: 돌기는 turnTime에 걸쳐, 한 바퀴는 2.2초
@@ -1232,10 +1242,20 @@ export class StreetScenario {
    *  거의 다 왔으면 거기서 멈춤 / 장애물이면 옆으로 돌아감 / 여러 번 막히거나 건물 벽이면 포기하고 "막혔다"고 느낌.
    *  (안 그러면 제자리걸음을 계속하고, 이번 대답의 다음 명령들이 그 뒤에 줄 서서 몸이 굳은 것처럼 보임)
    */
-  private prog = { t: 0, x: 0, z: 0, stuck: 0, tries: 0, nav: null as Nav | null };
+  private prog = { t: 0, x: 0, z: 0, stuck: 0, tries: 0, noGait: 0, nav: null as Nav | null };
   private watchProgress(dt: number) {
     const b = this.behavior, p = this.position, nav = this.nav, pr = this.prog;
-    if (nav !== pr.nav) { pr.nav = nav; pr.tries = 0; pr.stuck = 0; }
+    if (nav !== pr.nav) { pr.nav = nav; pr.tries = 0; pr.stuck = 0; pr.noGait = 0; }
+    // 걸음 모션을 못 받아 한 발도 못 떼면 계속 기다리지 않고 그만둠 (안 그러면 뒤의 명령과 말이 모두 그 뒤에 묶임)
+    if (nav && !b.canWalk && !b.sidestepping && !this.down) {
+      pr.noGait += dt;
+      if (pr.noGait > 4) {
+        this.percept('blocked', `${nav.label}(으)로 가려 했는데 지금은 걸을 수가 없어서 그 자리에 있다.`, false);
+        this.nav = null;
+        this.arrive(nav);
+        return;
+      }
+    } else pr.noGait = 0;
     pr.t += dt;
     if (pr.t < 0.5) return;
     const moved = Math.hypot(p.x - pr.x, p.z - pr.z) / pr.t;
@@ -1291,9 +1311,10 @@ export class StreetScenario {
 
   private arrive(nav: Nav) {
     this.nav = null;
+    if (nav === this.propNav) this.propNav = null;
     this.walkWanted = false;
     if (nav.face != null) { this.headingGoal = this.heading + wrapAngle(nav.face - this.heading); this.turnTime = 0.4; }
-    if (nav.onArrive) { const fn = nav.onArrive; this.later(0.5, () => { if (!this.down) fn(); }); }
+    if (nav.onArrive) { const fn = nav.onArrive; this.later(0.5, () => { if (!this.down) fn(); else this.propping = false; }); }
     if (nav.pickup) {
       this.later(0.4, () => {
         if (!this.phone) return;

@@ -6,13 +6,13 @@
 
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { Slider, SliderThumb, SliderTrack } from '@ui-sdk/react/slider'
-import { useRef, type PointerEvent } from 'react'
+import { useId, useRef, type PointerEvent } from 'react'
 
 import { drawTrack, scaleOptics } from './glass/draw'
 import { PRESS, pressedLens, sliderOptics, stepSpring, saturate, type Spring } from './glass/physics'
 import { useGlassCanvas } from './glass/useGlassCanvas'
 import { Icon, type IconName } from './Icon'
-import { useElementSize, useSyncedState, type Theme } from './shared'
+import { useElementSize, usePlainControl, useSyncedState, type Theme } from './shared'
 
 export type RangeSliderProps = {
   value?: number
@@ -54,7 +54,57 @@ const MIN_LENS = REST.h / LENS.h
 const MARGIN = { x: 80, top: 80, bottom: 220 }
 const trackHeights = { sm: 8, md: 12, lg: 18, xl: 26 }
 
-export function RangeSlider({
+export function RangeSlider(props: RangeSliderProps) {
+  return usePlainControl() ? <PlainRangeSlider {...props} /> : <GlassRangeSlider {...props} />
+}
+
+function PlainRangeSlider({
+  value = 50,
+  onChange,
+  min = 0,
+  max = 100,
+  step = 1,
+  label = 'Volume',
+  name,
+  theme,
+  color,
+  size = 'md',
+  startIcon = 'none',
+  endIcon = 'none',
+  showValue = true,
+}: RangeSliderProps) {
+  const id = useId()
+  const [current, setCurrent] = useSyncedState(value, onChange)
+  const icon = Math.max(14, trackHeights[size] + 4)
+  return (
+    <div data-theme={theme} className="flex w-full max-w-md flex-col gap-2">
+      {(label || showValue) && (
+        <div className="flex items-center justify-between px-1 text-[13px] font-medium">
+          <label htmlFor={id} className="text-neutral-900 dark:text-white">{label}</label>
+          {showValue && <span className="text-neutral-500 tabular-nums">{Math.round(current)}</span>}
+        </div>
+      )}
+      <div className="flex items-center gap-4 text-neutral-500">
+        {startIcon !== 'none' && <Icon name={startIcon} size={icon} />}
+        <input
+          id={id}
+          type="range"
+          name={name}
+          min={min}
+          max={max}
+          step={step}
+          value={current}
+          onChange={(e) => setCurrent(Number(e.target.value))}
+          className="min-w-0 flex-1 cursor-pointer"
+          style={{ height: REST.h * (trackHeights[size] / TRACK) + 8, accentColor: color || '#3291ff' }}
+        />
+        {endIcon !== 'none' && <Icon name={endIcon} size={icon} />}
+      </div>
+    </div>
+  )
+}
+
+function GlassRangeSlider({
   value = 50,
   onChange,
   min = 0,

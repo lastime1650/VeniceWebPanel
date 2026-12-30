@@ -7,13 +7,12 @@
 //      상대에 대해 알게 된 것, 우리 사이, 지난 이야기, 다음에 이어갈 것, 내 마음, 마지막으로 이야기한 때
 //      /api/rt/memory/update : 새 대화를 기존 기억에 합침 (몇 턴마다·통화를 끝낼 때)
 //      대답(/chat)·속마음(/think)·듣기(/listen) 프롬프트에 서버가 직접 넣는다 (memoryText)
-import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { DATA_DIR } from './config.js';
+import { readJsonDurable, removeJsonFile, writeJsonSync } from './config.js';
 import { streamChatCompletion } from './venice.js';
-import { addEpisodes, recentEpisodes, prefetchRecall, clearEpisodes } from './rtEpisodes.js';
-import { clearLife } from './rtLife.js';
+import { addEpisodes, recentEpisodes, prefetchRecall, clearEpisodes, reloadEpisodes } from './rtEpisodes.js';
+import { clearLife, reloadLife } from './rtLife.js';
 import { scopedId, scopedDir } from './rtScope.js';
 
 const memDir = () => scopedDir(); // 기본 data/rt-memory (공개 베타는 기기별 범위, rtScope.js)
@@ -29,11 +28,17 @@ function emptyMemory() {
   return { user: { name: '', facts: [], likes: [], dislikes: [] }, relationship: '', story: [], open: [], her: '', lastActive: 0, sessionGapMs: 0, calls: 0, updatedAt: 0 };
 }
 
+/** 백업을 복원한 뒤: 파일에서 다시 읽게 */
+export function reloadMemory() {
+  cache.clear();
+  reloadEpisodes();
+  reloadLife();
+}
+
 export function loadMemory(persona) {
   const id = memId(persona);
   if (cache.has(id)) return cache.get(id);
-  let m = emptyMemory();
-  try { m = { ...m, ...JSON.parse(fs.readFileSync(memPath(id), 'utf8')) }; } catch { /* 처음 */ }
+  const m = { ...emptyMemory(), ...readJsonDurable(memPath(id), {}, (d) => Boolean(d) && typeof d === 'object' && !Array.isArray(d)) };
   cache.set(id, m);
   return m;
 }
@@ -41,10 +46,7 @@ export function loadMemory(persona) {
 function saveMemory(persona, m) {
   const id = memId(persona);
   cache.set(id, m);
-  fs.mkdirSync(memDir(), { recursive: true });
-  const tmp = `${memPath(id)}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(m, null, 1));
-  fs.renameSync(tmp, memPath(id));
+  writeJsonSync(memPath(id), m, { indent: 1 });
 }
 
 /** 대화가 오갈 때마다: 마지막으로 이야기한 때를 갱신 (오래 쉬었다 다시 오면 그 간격을 기억) */
@@ -210,6 +212,7 @@ ${thought ? `[방금까지 네 속마음] ${String(thought).slice(0, 150)}` : ''
     // 진행 중인 기억 정리가 끝나며 지운 기억을 되살리지 않게 세대 번호를 올림
     const id = memId(persona);
     clearGen.set(id, (clearGen.get(id) || 0) + 1);
+    removeJsonFile(memPath(memId(persona))); // 이전 판(.bak)까지
     saveMemory(persona, emptyMemory());
     // 장면 기억·하루 일정까지 모두 (요약만 지우면 "그때 ~했잖아"가 계속 나옴)
     clearEpisodes(persona);

@@ -5,7 +5,7 @@ import fsp from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createTwoFilesPatch } from 'diff';
-import { DATA_DIR, writeJsonAtomic } from './config.js';
+import { DATA_DIR, DURABLE, readJsonDurable, writeJsonAtomic } from './config.js';
 
 export const CHECKPOINTS_DIR = path.join(DATA_DIR, 'checkpoints');
 fs.mkdirSync(CHECKPOINTS_DIR, { recursive: true });
@@ -19,19 +19,12 @@ function getSessionMetaPath(sessionId) {
 }
 
 export function loadCheckpoints(sessionId) {
-  const metaPath = getSessionMetaPath(sessionId);
-  try {
-    if (fs.existsSync(metaPath)) {
-      const data = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-      return Array.isArray(data) ? data : [];
-    }
-  } catch {}
-  return [];
+  return readJsonDurable(getSessionMetaPath(sessionId), [], Array.isArray);
 }
 
 async function saveCheckpoints(sessionId, list) {
   const metaPath = getSessionMetaPath(sessionId);
-  await writeJsonAtomic(metaPath, list.slice(0, 40));
+  await writeJsonAtomic(metaPath, list.slice(0, 40), DURABLE);
 }
 
 // Content is stored as exact bytes, outside the JSON used by the UI.
@@ -53,6 +46,9 @@ function blob(id,hash){
   if(!/^[a-f0-9]{64}$/.test(hash))throw Error('Invalid snapshot hash');
   return path.join(objectDir(id),hash);
 }
+// What the run has captured so far, beside the snapshots. A checkpoint only enters the session's list when the
+// run ends: if the server stops before that, the next start builds it from this file (recoverCheckpoints).
+const pendingFile = id=>path.join(objectDir(id),'pending.json');
 async function state(file){
   const st=await stat(file);
   if(!st)return null;
@@ -89,6 +85,12 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
   const captured=new Map();
   const sid=safeSessionId(sessionId);
   let incompleteShell=false;
+  let createdAt=null;
+  const journal=async()=>{
+    await fsp.mkdir(objectDir(id),{recursive:true});
+    await writeJsonAtomic(pendingFile(id),{version:2,id,sessionId:sid,runId,label:promptSummary,savedAt:new Date().toISOString(),
+      incompleteShell,files:[...captured.values()]},{compact:true});
+  };
   const record={
     get id(){return id},
     snapshot(){
@@ -111,10 +113,11 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
       }
       id=saved.id;
       incompleteShell=Boolean(saved.incompleteShell);
+      createdAt=saved.savedAt||null;
       for(const entry of entries)captured.set(...entry);
     },
     markShell(){incompleteShell=true},
-    async captureBeforeMutation(workspace,relativePath,fullPath,actionName,approved) {
+    async captureBeforeMutation(workspace,relativePath,fullPath,actionName,approved,seen) {
       const root=path.resolve(workspace);
       const manifest=await mutationManifest(root,fullPath);
       if(approved && approved.digest!==manifest.digest)throw Error('Target changed while awaiting approval. Inspect it again.');
@@ -122,7 +125,12 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
       for(const {fullPath:f,hash} of manifest.entries){
         const prev=captured.get(keyOf(f));
         if(prev){
-          if(Object.hasOwn(prev,'afterHash')&&prev.afterHash!==hash)throw Error('File changed outside this run. Recheck the current version.');
+          if(Object.hasOwn(prev,'afterHash')&&prev.afterHash!==hash){
+            // Someone else changed it since. The agent may go on once it has read that version, but undo must
+            // not throw the other change away: see rollbackCheckpoint.
+            if(!seen||seen(f)!==hash)throw Error('File changed outside this run. Re-read the current version before editing: '+path.basename(f));
+            prev.outside=true;
+          }
           prev.actions.push(actionName);
           continue;
         }
@@ -136,6 +144,7 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
           fullPath:f,existed:hash!==null,beforeHash:hash,actions:[actionName]});
       }
       for(const entry of additions)captured.set(keyOf(entry.fullPath),entry);
+      if(additions.length)await journal();
       return manifest;
     },
     async captureAfterMutation(fullPath,expected) {
@@ -144,6 +153,8 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
         if(k!==key&&!k.startsWith(key+path.sep))continue;
         entry.afterHash=expected!==undefined?expected:await state(entry.fullPath);
       }
+      // The change is already made: a failed note must not look like a failed edit
+      if(captured.size)await journal().catch(e=>console.error('[checkpoints] could not note a change:',e.message));
     },
     async finalize(){
       if(!captured.size)return null;
@@ -164,12 +175,13 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
         }catch{/* The hashes and source blobs are authoritative. */}
         files.push(f);
       }
-      const cp={id,sessionId:sid,runId,label:String(promptSummary||'Agent Turn').trim().slice(0,80),createdAt:new Date().toISOString(),
+      const cp={id,sessionId:sid,runId,label:String(promptSummary||'Agent Turn').trim().slice(0,80),createdAt:createdAt||new Date().toISOString(),
         restoredAt:null,version:2,incompleteShell,files};
       if(files.length)await serialize(sid,async()=>{
         const list=loadCheckpoints(sid).filter(item=>item.id!==id);
         list.unshift(cp);
         await saveCheckpoints(sid,list);
+        await fsp.rm(pendingFile(id),{force:true}).catch(()=>{});
         for(const old of list.slice(40))if(old.version===2)await discard(old.id);
       });
       else await discard(id);
@@ -179,12 +191,35 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
   return record;
 }
 
+/** Checkpoints of runs that never ended. Ask before new runs start: theirs look the same. */
+export function unfinishedCheckpoints(){
+  return fs.readdirSync(CHECKPOINTS_DIR,{withFileTypes:true})
+    .filter(e=>e.isDirectory()&&/^cp_[a-z0-9]+_[a-f0-9]+$/.test(e.name)&&fs.existsSync(pendingFile(e.name))).map(e=>e.name);
+}
+/** Turn them into normal checkpoints, so what a cut run changed can still be undone. `skip`: runs that go on. */
+export async function recoverCheckpoints(ids,skip=new Set()){
+  let recovered=0;
+  for(const id of ids){
+    if(skip.has(id))continue;
+    try{
+      const saved=JSON.parse(await fsp.readFile(pendingFile(id),'utf8'));
+      if(saved.id!==id||!Array.isArray(saved.files))throw Error('unexpected content');
+      if(loadCheckpoints(saved.sessionId).some(c=>c.id===id)){await fsp.rm(pendingFile(id),{force:true});continue}
+      const rec=createTurnCheckpointRecorder(saved.sessionId,saved.runId,saved.label);
+      rec.restore(saved,[...new Set(saved.files.map(f=>f.workspace))]);
+      if(await rec.finalize())recovered++;
+    }catch(e){if(e.code!=='ENOENT')console.error('[checkpoints] could not recover '+id+':',e.message)}
+  }
+  return recovered;
+}
+
 // Only sweep the exact snapshot directory owned by the expired checkpoint.
 async function discard(id){
   const folder=objectDir(id);
   if(path.dirname(folder)!==CHECKPOINTS_DIR)return;
   const s=await stat(folder);
   if(!s?.isDirectory()||s.isSymbolicLink())return;
+  await fsp.rm(pendingFile(id),{force:true}).catch(()=>{});
   for(const n of await fsp.readdir(folder))if(/^[a-f0-9]{64}$/.test(n))await fsp.unlink(blob(id,n)).catch(()=>{});
   await fsp.rmdir(folder).catch(()=>{});
 }
@@ -220,6 +255,7 @@ export async function rollbackCheckpoint(sessionId,checkpointId){
           const prev=targets.get(k);
           const before=prev?prev.beforeHash:await state(resolved);
           if(before!==f.afterHash)throw Error('후속 변경과 충돌');
+          if(f.outside)throw Error('작업 중 다른 곳에서 고친 내용이 섞여 있어 자동으로 되돌리지 않음');
           if(f.beforeHash&&f.beforeHash!=='directory'&&await state(blob(cp.id,f.beforeHash))!==f.beforeHash)throw Error('저장된 원본이 없거나 손상됨');
           targets.set(k,{...f,cp:cp.id,current:prev?prev.current:before});
         }catch(err){result.conflicts.push(f.relativePath+' · '+err.message)}

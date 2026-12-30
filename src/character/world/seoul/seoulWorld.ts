@@ -301,12 +301,13 @@ export class SeoulWorld extends StreetWorld {
   private readonly districtPlanting = !vegOn();
   private placesAt: Point | null = null;
   private placesLoading = false;
+  private placesRetryAt = 0;
   private loadPlaces(x: number, z: number) {
-    if (this.placesLoading) return;
+    if (this.placesLoading || performance.now() < this.placesRetryAt) return;
     this.placesLoading = true;
     this.placesAt = { x, z };
     fetch(`/api/seoul/places?x=${x.toFixed(0)}&z=${z.toFixed(0)}&r=${this.placesR}`).then((r) => r.json()).then((d) => { this.places = d.places || []; })
-      .catch(() => { this.placesAt = null; })
+      .catch(() => { this.placesAt = null; this.placesRetryAt = performance.now() + 5000; })
       .finally(() => { this.placesLoading = false; });
   }
   private smats: Record<string, THREE.Material> = {};
@@ -450,6 +451,7 @@ export class SeoulWorld extends StreetWorld {
       const key = `${i},${j}`;
       let st = this.states.get(key);
       if (!st) {
+        if ((this.retryAt.get(key) ?? 0) > performance.now()) continue;
         st = { key, i, j, raw: null, group: null, buildings: [], water: [], parks: [], segs: [], trees: [], marks: [], loading: true };
         this.states.set(key, st);
         this.fetchChunk(st);
@@ -536,10 +538,12 @@ export class SeoulWorld extends StreetWorld {
     return !st.frontageWait.some(n => n.loading && !n.indexed && this.states.get(n.key) === n);
   }
 
+  /** 못 받은 칸을 다시 받아 볼 때 (서버가 꺼져 있는 동안 매 프레임 다시 요청하지 않게) */
+  private retryAt = new Map<string, number>();
   private fetchChunk(st: ChunkState) {
     const x0 = st.i * CHUNK, z0 = st.j * CHUNK;
     Promise.all([
-      fetch(`/api/seoul/chunk?cx=${st.i}&cz=${st.j}`).then((r) => (r.ok ? r.json() : null)),
+      fetch(`/api/seoul/chunk?cx=${st.i}&cz=${st.j}`).then((r) => { if (!r.ok) throw new Error(`chunk ${r.status}`); return r.json(); }),
       this.terrain.ensure(x0 - 10, z0 - 10, x0 + CHUNK + 10, z0 + CHUNK + 10),
       loadReplicas(toLocal),
       treesIn(x0, z0, x0 + CHUNK, z0 + CHUNK),
@@ -591,7 +595,7 @@ export class SeoulWorld extends StreetWorld {
       if (!bb || !this.terrain.enabled) { this.buildQueue.push(st); return; }
       st.loading = true;
       this.terrain.ensure(bb[0] - 12, bb[1] - 12, bb[2] + 12, bb[3] + 12).then(() => { st.loading = false; if (this.states.get(st.key) === st) this.buildQueue.push(st); });
-    }).catch(() => { st.loading = false; this.states.delete(st.key); });
+    }).catch(() => { st.loading = false; if (this.states.get(st.key) === st) this.states.delete(st.key); this.retryAt.set(st.key, performance.now() + 5000); });
   }
 
   /** 캐릭터 질의용 색인 */

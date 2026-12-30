@@ -26,6 +26,7 @@ const LR = (b: string) => (b.startsWith('left') ? 'right' + b.slice(4) : b.start
 let catalogP: Promise<Catalog> | null = null;
 export function loadCatalog() {
   if (!catalogP) catalogP = fetch('/motions/lib/catalog.json').then((r) => { if (!r.ok) throw new Error(`catalog ${r.status}`); return r.json(); });
+  catalogP.catch(() => window.setTimeout(() => { catalogP = null; }, 15000));
   return catalogP;
 }
 
@@ -43,6 +44,8 @@ export function loadLibClip(file0: string) {
       return { file, h, root, q, dur: h.frames / h.fps };
     });
     cache.set(file, p);
+    const mine = p;
+    mine.catch(() => window.setTimeout(() => { if (cache.get(file) === mine) cache.delete(file); }, 15000));
     if (cache.size > 160) cache.delete(cache.keys().next().value!); // 오래된 것부터 버림
   }
   return p;

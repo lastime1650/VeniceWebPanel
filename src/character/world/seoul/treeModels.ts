@@ -43,7 +43,10 @@ function coverageMips(t: THREE.Texture) {
 const metaCache = new Map<string, Promise<TreeMeta>>();
 export function treeMeta(asset: string) {
   let p = metaCache.get(asset);
-  if (!p) metaCache.set(asset, (p = fetch(`${BASE}${asset}/tree.json`).then((r) => r.json())));
+  if (!p) {
+    metaCache.set(asset, (p = fetch(`${BASE}${asset}/tree.json`).then((r) => r.json())));
+    p.catch(() => window.setTimeout(() => metaCache.delete(asset), 30000)); // 실패는 잠깐만 기억
+  }
   return p;
 }
 const assetCache = new Map<string, Promise<TreeAsset>>();

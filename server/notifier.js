@@ -17,6 +17,7 @@ export async function sendTelegramMessage(text, { botToken, chatId, photoBuffer,
     const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
       method: 'POST',
       body: form,
+      signal: AbortSignal.timeout(60_000),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
@@ -33,6 +34,7 @@ export async function sendTelegramMessage(text, { botToken, chatId, photoBuffer,
       text: String(text || '').slice(0, 3900),
       disable_web_page_preview: true,
     }),
+    signal: AbortSignal.timeout(20_000),
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.ok) {
@@ -162,7 +164,7 @@ class TelegramRemoteBridge {
     this.polling = true;
     try {
       const url = `https://api.telegram.org/bot${settings.telegramBotToken}/getUpdates?timeout=1&offset=${this.offset}`;
-      const res = await fetch(url);
+      const res = await fetch(url, { signal: AbortSignal.timeout(20_000) });
       if (!res.ok) return;
       const data = await res.json().catch(() => null);
       if (!data?.ok || !Array.isArray(data.result)) return;
@@ -173,7 +175,8 @@ class TelegramRemoteBridge {
         if (!msg?.text) continue;
         // Strict authorization: ONLY process commands from the configured owner Chat ID
         if (String(msg.chat?.id) !== String(settings.telegramChatId).trim()) continue;
-        await this._handleCommand(String(msg.text).trim(), settings);
+        // One reply that cannot be sent must not drop the messages after it
+        await this._handleCommand(String(msg.text).trim(), settings).catch((e) => console.warn('[notifier/telegram]', e.message));
       }
     } catch {
       // Ignore transient network errors during polling
@@ -214,12 +217,24 @@ class TelegramRemoteBridge {
       );
       return;
     }
-    await sendTelegramMessage(`⏳ 작업 수신: "${text.slice(0, 120)}"\n처리 중...`);
+    // The update is already marked as read: start the task even when this reply does not get through
+    await sendTelegramMessage(`⏳ 작업 수신: "${text.slice(0, 120)}"\n처리 중...`).catch((e) => console.warn('[notifier/telegram]', e.message));
     const active = { prompt: text, startedAt: Date.now(), promise: null };
     this.active = active;
     active.promise = this._runRemote(text).finally(() => {
       if (this.active === active) this.active = null;
     });
+  }
+
+  /** The result of a run took long to make: try a few times before giving it up. */
+  async _deliver(message) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await sendTelegramMessage(message); } catch (e) {
+        console.warn('[notifier/telegram]', e.message);
+        if (attempt >= 3) return;
+        await new Promise((resolve) => { setTimeout(resolve, 5000 * 2 ** attempt); });
+      }
+    }
   }
 
   async _runRemote(text) {
@@ -229,9 +244,9 @@ class TelegramRemoteBridge {
       const body = result?.text?.trim();
       const reply = body || (result?.error ? `오류: ${result.error}` : '(빈 응답)');
       const detail = result?.error && body ? `\n\n오류: ${String(result.error).slice(0, 400)}` : '';
-      await sendTelegramMessage(`${outcomeLabel(outcome)}:\n\n${reply.slice(0, 3400)}${detail}`);
+      await this._deliver(`${outcomeLabel(outcome)}:\n\n${reply.slice(0, 3400)}${detail}`);
     } catch (err) {
-      await sendTelegramMessage(`❌ 실행 오류: ${err.message}`).catch(() => {});
+      await this._deliver(`❌ 실행 오류: ${err.message}`);
     }
   }
 }

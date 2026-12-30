@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -26,6 +27,7 @@ class StreamingTerminalManager {
 
   createSession({ cwd, name } = {}) {
     const workDir = path.resolve(cwd || process.cwd());
+    if (!fs.existsSync(workDir)) throw new Error(`작업 폴더를 찾을 수 없습니다: ${workDir}`);
     const id = `term_${Date.now().toString(36)}_${crypto.randomBytes(2).toString('hex')}`;
     const label = String(name || path.basename(workDir) || 'PowerShell').trim();
 
@@ -69,8 +71,8 @@ class StreamingTerminalManager {
       emit('data', { stream, text });
     };
 
-    child.stdout.on('data', (d) => append('stdout', d));
-    child.stderr.on('data', (d) => append('stderr', d));
+    child.stdout.setEncoding('utf8').on('data', (d) => append('stdout', d));
+    child.stderr.setEncoding('utf8').on('data', (d) => append('stderr', d));
     child.on('error', (err) => {
       append('stderr', Buffer.from(`\r\n[Terminal error: ${err.message}]\r\n`));
     });
@@ -78,6 +80,9 @@ class StreamingTerminalManager {
       session.alive = false;
       emit('exit', { code: code ?? 0 });
     });
+
+    // Input that arrives while PowerShell is exiting must not end the server
+    child.stdin.on('error', () => {});
 
     // Initialize UTF-8 & clean prompt banner
     try {
@@ -89,8 +94,10 @@ class StreamingTerminalManager {
     this.sessions.set(id, session);
     // Keep at most 8 active terminal sessions
     if (this.sessions.size > 8) {
-      const oldest = [...this.sessions.keys()][0];
-      if (oldest && oldest !== id) this.closeSession(oldest);
+      // One that has ended goes first, before a terminal somebody may still be using
+      const others = [...this.sessions.values()].filter((s) => s.id !== id);
+      const out = others.find((s) => !s.alive) || others[0];
+      if (out) this.closeSession(out.id);
     }
 
     return {
@@ -121,7 +128,12 @@ class StreamingTerminalManager {
       throw new Error('Terminal session is not running.');
     }
     const raw = String(data ?? '');
-    const payload = appendNewline ? `${raw}\r\n` : raw;
+    // Windows PowerShell reads its piped input in the system code page, so Korean in a command (a folder name,
+    // a commit message) arrived broken. Such a command goes as plain ASCII and is decoded by PowerShell itself.
+    const line = appendNewline && /[^\x00-\x7f]/.test(raw)
+      ? `Invoke-Expression ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(raw, 'utf8').toString('base64')}')))`
+      : raw;
+    const payload = appendNewline ? `${line}\r\n` : raw;
     // Echo command clearly for piped stdin shell so user sees input inline
     if (appendNewline && raw.trim()) {
       const echo = `\x1b[36mPS>\x1b[0m ${raw}\r\n`;

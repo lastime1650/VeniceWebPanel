@@ -272,6 +272,12 @@ function broadcast(event, data, { except = null } = {}) {
       continue;
     }
     if (except && clientId === except) continue;
+    // A phone that stopped reading would pile up snapshots in memory: drop it, its EventSource reconnects and reloads
+    if (res.writableLength > 8_000_000) {
+      subscribers.delete(res);
+      res.destroy();
+      continue;
+    }
     if (payload === null) payload = `event: ${event}\ndata: ${JSON.stringify(typeof data === 'function' ? data() : data)}\n\n`;
     try {
       res.write(payload);
@@ -446,6 +452,32 @@ export function noteSessionDeleted(id) {
   emitStatus(id);
 }
 
+/** A deleted session: a page that still holds a copy must not store it again. */
+export function isSessionDeleted(id) {
+  return registry.sessions[id]?.status === 'deleted';
+}
+
+/** True while any session runs or has work queued (a backup restore has to wait). */
+export function anySessionBusy() {
+  return runs.size > 0 || externalBusy.size > 0 || externalRuns.size > 0 || awaitingClientSave.size > 0 ||
+    [...queues.values()].some((q) => q.length > 0);
+}
+
+/** Sessions that came back with a restored backup: one deleted since then is usable again. */
+export function adoptRestoredSessions() {
+  for (const s of loadSessions()) {
+    const e = registry.sessions[s?.id];
+    if (!e) continue;
+    e.name = s.title || e.name;
+    if (e.status !== 'deleted') continue;
+    e.status = 'idle';
+    delete e.deletedAt;
+  }
+  bootstrapRegistry();
+  persistRegistry();
+  broadcast('state', () => getRuntimeState());
+}
+
 /** Bring legacy sessions (created before the registry existed) under tracking, once. */
 export function bootstrapRegistry() {
   let added = 0;
@@ -471,6 +503,8 @@ export async function renameSession(id, newName, by = 'user') {
     s.updatedAt = nowIso();
     s.runtimeRev = (s.runtimeRev || 0) + 1;
     bumpSessionRev(s);
+    // A copy saved from an older revision (a turn that was running meanwhile) keeps this name
+    s.titleRev = s.rev;
     return { ...s };
   });
   const e = ensureEntry(id, { name });
@@ -1108,7 +1142,29 @@ function pump(sessionId) {
   const item = q.shift();
   if (q.length === 0) queues.delete(sessionId);
   scheduleQueueSave();
-  startRun(sessionId, item).catch((err) => console.error('[runtime] run crashed:', err));
+  startRun(sessionId, item).catch((err) => runCrashed(sessionId, item, err));
+}
+
+// startRun reports a failed turn itself. This is for an exception outside that path: without it the session
+// stays 'running' for good and its worker slot is never given back.
+function runCrashed(sessionId, item, err) {
+  console.error('[runtime] run crashed:', err);
+  const run = runs.get(sessionId);
+  if (run?.item === item) {
+    run.input?.close();
+    runs.delete(sessionId);
+    if (!run.parked) activeCount = Math.max(0, activeCount - 1);
+    const e = registry.sessions[sessionId];
+    if (e && e.status !== 'deleted') {
+      e.status = 'error';
+      e.lastError = err?.message || String(err);
+      e.updatedAt = nowIso();
+      persistRegistry();
+    }
+    emitStatus(sessionId);
+  }
+  resolveWaiters();
+  pumpPending();
 }
 
 function pumpPending() {
@@ -2169,7 +2225,8 @@ export async function waitForSessions(ids, { mode = 'all', timeoutMs = 600_000, 
   }
   const reports = [...set].map(reportFor);
   // The waiting parent consumed these reports: don't auto-continue it with them again.
-  if (consumerId) markInboxDelivered(consumerId, reports.filter((r) => isSettled(r.id)).map((r) => r.id));
+  // Not when the wait was cut short ("바로 전송", stop): the caller drops the reports, so they still have to arrive.
+  if (consumerId && !signal?.aborted) markInboxDelivered(consumerId, reports.filter((r) => isSettled(r.id)).map((r) => r.id));
   return { timedOut, reports };
 }
 

@@ -10,6 +10,7 @@ import {
   CornerDownLeft,
 } from 'lucide-react';
 import { api } from '../api';
+import { usePageShown } from '../liveEvents';
 import type { TerminalSessionInfo } from '../types';
 import { useContextMenu } from './ContextMenu';
 // 글래스 UI 판: 세션 고르기 = 렌즈가 오가는 GlassTabs, 도구·빠른 명령 = 유리 버튼 묶음, 입력 = GlassInput (출력은 평범한 글)
@@ -19,9 +20,32 @@ import { GlassInput } from './liquid-glass/glass-input';
 import { GlassSelect } from './liquid-glass/glass-select';
 import { GlassTabs } from './liquid-glass/glass-tabs';
 
+/** Something to show in the terminal of a folder: just the folder, or a command filled in / started (`run`). */
+export interface TerminalRequest {
+  id: string;
+  workspace: string;
+  command?: string;
+  run?: boolean;
+}
+
+const folderKey = (p: string) => p.replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
+
+/** Several lines as the one line the input holds (a plain paste would join them without a separator). */
+function oneLine(command: string) {
+  const lines = command.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  return lines.reduce((all, line) => {
+    if (!all) return line;
+    if (/`$/.test(all)) return `${all.slice(0, -1).trimEnd()} ${line}`;
+    return /[|{(,;]$/.test(all) || /^[|})]/.test(line) ? `${all} ${line}` : `${all}; ${line}`;
+  }, '');
+}
+
 interface StreamingTerminalPanelProps {
   workspaces: string[];
   defaultWorkspace: string;
+  request?: TerminalRequest | null;
+  /** Called as soon as `request` is taken over, so it is never carried out twice. */
+  onRequestTaken?: () => void;
   onSendPrompt?: (prompt: string) => void;
 }
 
@@ -78,6 +102,8 @@ function renderAnsiText(raw: string): React.ReactNode[] {
 export const StreamingTerminalPanel: React.FC<StreamingTerminalPanelProps> = ({
   workspaces,
   defaultWorkspace,
+  request,
+  onRequestTaken,
   onSendPrompt,
 }) => {
   const { showToast } = useContextMenu();
@@ -95,36 +121,70 @@ export const StreamingTerminalPanel: React.FC<StreamingTerminalPanelProps> = ({
     setTargetWs(defaultWorkspace);
   }, [defaultWorkspace]);
 
+  const sessionsRef = useRef<TerminalSessionInfo[]>([]);
+  const putSessions = (next: TerminalSessionInfo[]) => {
+    sessionsRef.current = next;
+    setSessions(next);
+  };
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
+
   const spawnNewSession = async (ws = targetWs) => {
     try {
       const res = await api.createTerminalSession(ws);
-      setSessions((prev) => [...prev, res.session]);
+      putSessions([...sessionsRef.current, res.session]);
       setActiveId(res.session.id);
       setOutput('');
       setAlive(true);
+      return res.session.id;
     } catch (err: any) {
       showToast(`터미널 시작 실패: ${err.message}`, 'error');
+      return null;
     }
   };
 
+  // The terminal of a folder: the one that is open, else a new one. Never another folder's.
+  const openFolder = async (ws: string) => {
+    const here = sessionsRef.current.filter((s) => s.alive && folderKey(s.cwd) === folderKey(ws));
+    const pick = here.find((s) => s.id === activeRef.current) ?? here[0];
+    if (!pick) return spawnNewSession(ws);
+    setActiveId(pick.id);
+    return pick.id;
+  };
+  const loaded = useRef<Promise<void> | null>(null);
+  const shownFor = useRef<string | null>(null);
   useEffect(() => {
-    api
-      .getTerminalSessions()
-      .then((list) => {
-        const running = list.filter((s) => s.alive);
-        if (running.length > 0) {
-          setSessions(running);
-          setActiveId(running[0].id);
-        } else {
-          spawnNewSession(defaultWorkspace);
-        }
-      })
-      .catch(() => {});
-  }, []);
+    // A request that was just taken over is cleared by the parent: nothing to do for that
+    if (!request && shownFor.current === folderKey(defaultWorkspace)) return;
+    let dropped = false;
+    void (async () => {
+      loaded.current ??= api
+        .getTerminalSessions()
+        .then((list) => putSessions(list.filter((s) => s.alive)))
+        .catch(() => {});
+      await loaded.current;
+      if (dropped) return;
+      shownFor.current = folderKey(defaultWorkspace);
+      if (!request) {
+        await openFolder(defaultWorkspace);
+        return;
+      }
+      onRequestTaken?.();
+      setTargetWs(request.workspace);
+      const id = await openFolder(request.workspace);
+      if (!request.command) return;
+      if (request.run && id) await sendCommand(request.command, id);
+      else setCmdInput(oneLine(request.command));
+    })();
+    return () => {
+      dropped = true;
+    };
+  }, [request?.id, defaultWorkspace]);
 
   // Subscribe to SSE real-time stream for the active PowerShell session
+  const pageShown = usePageShown();
   useEffect(() => {
-    if (!activeId) return;
+    if (!activeId || !pageShown) return;
     setOutput('');
     const es = new EventSource(`/api/terminal/sessions/${encodeURIComponent(activeId)}/stream`);
     es.addEventListener('snapshot', (evt) => {
@@ -143,7 +203,7 @@ export const StreamingTerminalPanel: React.FC<StreamingTerminalPanelProps> = ({
     es.addEventListener('clear', () => setOutput(''));
     es.addEventListener('exit', () => setAlive(false));
     return () => es.close();
-  }, [activeId]);
+  }, [activeId, pageShown]);
 
   useEffect(() => {
     outEndRef.current?.scrollIntoView({ behavior: 'auto' });
@@ -151,17 +211,20 @@ export const StreamingTerminalPanel: React.FC<StreamingTerminalPanelProps> = ({
 
   const renderedOutput = useMemo(() => renderAnsiText(output), [output]);
 
-  const sendCommand = async (raw: string) => {
-    if (!activeId) return;
+  const sendCommand = async (raw: string, to = activeId) => {
+    if (!to) return false;
     const text = raw;
     try {
-      await api.sendTerminalInput(activeId, text, true);
+      // PowerShell reading from a pipe runs a block of several lines only after an empty one
+      await api.sendTerminalInput(to, /\n/.test(text.trim()) ? `${text.trim()}\n` : text, true);
       if (text.trim()) {
         setCmdHistory((prev) => [text.trim(), ...prev.filter((x) => x !== text.trim())].slice(0, 40));
         setHistIdx(-1);
       }
+      return true;
     } catch (err: any) {
       showToast(err.message, 'error');
+      return false;
     }
   };
 
@@ -169,7 +232,8 @@ export const StreamingTerminalPanel: React.FC<StreamingTerminalPanelProps> = ({
     e.preventDefault();
     const val = cmdInput;
     setCmdInput('');
-    await sendCommand(val);
+    // Not delivered: it comes back, unless something else was typed meanwhile
+    if (!(await sendCommand(val))) setCmdInput((prev) => prev || val);
   };
 
   return (
@@ -187,7 +251,12 @@ export const StreamingTerminalPanel: React.FC<StreamingTerminalPanelProps> = ({
               options={sessions.map((s, idx) => ({
                 value: s.id,
                 icon: <span className={`w-1.5 h-1.5 rounded-full ${s.alive ? 'bg-emerald-400' : 'bg-slate-600'}`} />,
-                label: <span className="font-mono text-[10.5px]">PS #{idx + 1}</span>,
+                label: (
+                  <span className="font-mono text-[10.5px]" title={s.cwd}>
+                    PS #{idx + 1}
+                    {folderKey(s.cwd) !== folderKey(defaultWorkspace) && ' · ' + (s.cwd.split(/[\\/]/).filter(Boolean).pop() || s.cwd)}
+                  </span>
+                ),
               }))}
               highlightClassName="bg-white/90 dark:bg-indigo-500/45"
               className="shrink-0"
@@ -205,9 +274,9 @@ export const StreamingTerminalPanel: React.FC<StreamingTerminalPanelProps> = ({
                 if (!s) return;
                 void (async () => {
                   await api.closeTerminalSession(s.id).catch(() => {});
-                  const rest = sessions.filter((x) => x.id !== s.id);
-                  setSessions(rest);
-                  if (activeId === s.id) setActiveId(rest[0]?.id || null);
+                  const rest = sessionsRef.current.filter((x) => x.id !== s.id);
+                  putSessions(rest);
+                  if (activeRef.current === s.id) setActiveId(rest[0]?.id || null);
                 })();
               }}
             />

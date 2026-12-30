@@ -1452,7 +1452,8 @@ export class HdRoadsLayer {
     (this.ensure ? this.ensure(x0 - 5, z0 - 5, x0 + S + 5, z0 + S + 5) : Promise.resolve())
       .then(async () => hdRoadsCell(x0, z0, S, this.H, this.riverLevel, await this.plateStep?.(x0,z0)))
       .then((m) => { cell.busy = false; if (this.cells.get(k) !== cell) { if (m) disposeGroup(m); return; } cell.mesh = m; if (m) this.group.add(m); })
-      .catch(() => { cell.busy = false; })
+      // 못 받은 칸은 10초 뒤 다시 (멀리 갔다 올 때까지 빈 구멍으로 남지 않게)
+      .catch(() => { cell.busy = false; window.setTimeout(() => { if (this.cells.get(k) === cell && !cell.mesh) this.cells.delete(k); }, 10000); })
       .finally(() => { this.busy = false; });
   }
   /** (x, z) 위 교량·고가·램프 상판 높이 (없으면 null) — 보행·주행 물리용 (2.5D 다층 교량 시 refY에 가장 가까운 층 선택) */

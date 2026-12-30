@@ -75,6 +75,8 @@ export function loadClip(name: GaitClip) {
       p = fetch(`/motions/${name}.json`).then((r) => { if (!r.ok) throw new Error(`motion ${name}: HTTP ${r.status}`); return r.json(); }).then((d) => new MotionClip(d));
     }
     cache.set(name, p);
+    // 실패는 잠깐만 기억 (15초 뒤 다시 시도 — 한 번 못 받았다고 이번 접속 내내 못 걷지 않게)
+    p.catch(() => window.setTimeout(() => cache.delete(name), 15000));
   }
   return p;
 }

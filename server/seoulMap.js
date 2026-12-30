@@ -559,8 +559,11 @@ export function searchPlaces(q, x = 0, z = 0, k = 8) {
   return out.slice(0, k);
 }
 
+const ROUTE_LIMIT = 1e6; // 원점에서 1000km. 무한대나 아주 큰 값은 nearestNode 의 i++ 가 값을 못 바꿔 끝나지 않음
+const ROUTE_SLICE = 4000; // 이만큼 볼 때마다 서버의 다른 일(대화·음성)에 차례를 줌
 /** 걸어서 가는 길 (A*). 결과: { path: [[x,z], ...], meters } 또는 null */
-export function walkRoute(fx, fz, tx, tz) {
+export async function walkRoute(fx, fz, tx, tz) {
+  if (![fx, fz, tx, tz].every((v) => Number.isFinite(v) && Math.abs(v) <= ROUTE_LIMIT)) return null;
   const s = ready();
   if (!s) return null;
   const g = s.graph;
@@ -575,6 +578,7 @@ export function walkRoute(fx, fz, tx, tz) {
   const dist = new Map([[a, 0]]), prev = new Map();
   let n = 0;
   while (heap.length && n++ < 2000000) {
+    if (n % ROUTE_SLICE === 0) await new Promise((r) => setImmediate(r));
     const [f, u] = pop();
     if (u === b) break;
     const gu = dist.get(u);
@@ -649,9 +653,11 @@ export function registerSeoulRoutes(app) {
   app.get('/api/seoul/search', (req, res) => {
     res.json({ results: searchPlaces(String(req.query.q || '').slice(0, 60), Number(req.query.x) || 0, Number(req.query.z) || 0) });
   });
-  app.get('/api/seoul/route', (req, res) => {
+  app.get('/api/seoul/route', async (req, res) => {
     const n = (k) => Number(req.query[k]);
-    const r = walkRoute(n('fx'), n('fz'), n('tx'), n('tz'));
+    const at = ['fx', 'fz', 'tx', 'tz'].map(n);
+    if (!at.every((v) => Math.abs(v) <= ROUTE_LIMIT)) return res.status(400).json({ error: 'fx, fz, tx, tz required (meters)' });
+    const r = await walkRoute(...at);
     if (!r) return res.status(404).json({ error: 'no route' });
     res.json(r);
   });

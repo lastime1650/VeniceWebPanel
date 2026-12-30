@@ -417,6 +417,16 @@ export class Conversation {
     } catch (err: any) {
       if (ac.signal.aborted || id !== this.turnId) return;
       this.ev.onError?.(err.message || String(err));
+      // 도중에 끊겼어도 이미 받은 문장은 소리로 나감 → 실제로 한 말을 기록에 남겨 다음 대답이 이어지게
+      await chain.catch(() => {});
+      if (id !== this.turnId) return;
+      const said = [opts.reacted, ...this.spoken].filter(Boolean).join(' ');
+      if (this.spoken.length) {
+        this.history.push({ role: 'assistant', content: said });
+        this.recorded = { turn: id, idx: this.history.length - 1 };
+        this.ev.onAssistantText?.(all.join(' '), true);
+      }
+      this.spoken = [];
     } finally {
       if (id === this.turnId) {
         this.busy = false;

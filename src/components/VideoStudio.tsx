@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { api, fileToDataUrl, urlToDataUrl } from '../api';
 import type { Attachment, GalleryItem, VeniceModel } from '../types';
+import { useMediaJobs } from './useMediaJobs';
 import { safeReadClipboard, useContextMenu } from './ContextMenu';
 import { GlassButton } from './liquid-glass/glass-button';
 import { GlassActionButton } from './liquid-glass/glass-action-button';
@@ -54,15 +55,6 @@ interface VideoStudioProps {
   incomingImageDataUrl?: string | null;
   onClearIncomingImage?: () => void;
   onSendToChat?: (attachment: Attachment, promptText?: string) => void;
-}
-
-interface ActiveJob {
-  queue_id: string;
-  model: string;
-  prompt: string;
-  status: string;
-  elapsed?: number;
-  eta?: number;
 }
 
 export const VideoStudio: React.FC<VideoStudioProps> = ({
@@ -95,14 +87,15 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   const [quoting, setQuoting] = useState(false);
   const [queuing, setQueuing] = useState(false);
   const [error, setError] = useState('');
-  const [jobs, setJobs] = useState<ActiveJob[]>([]);
+  const { jobs, refresh: refreshJobs } = useMediaJobs('video', onGalleryUpdated, (job) =>
+    setError(`영상 생성 실패 (${job.model}): ${job.error || job.status}`)
+  );
 
   const startImgRef = useRef<HTMLInputElement>(null);
   const endImgRef = useRef<HTMLInputElement>(null);
   const refImgsRef = useRef<HTMLInputElement>(null);
   const videoInRef = useRef<HTMLInputElement>(null);
   const audioInRef = useRef<HTMLInputElement>(null);
-  const pollingIdsRef = useRef<Set<string>>(new Set());
 
   // Accept handoff image from Image Studio
   useEffect(() => {
@@ -161,55 +154,6 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     setQuote('');
   }, [activeModel?.id]);
 
-  // Poll active video jobs every 5s with in-flight deduplication and failure cleanup
-  useEffect(() => {
-    if (jobs.length === 0) return;
-    const timer = setInterval(async () => {
-      for (const job of jobs) {
-        if (pollingIdsRef.current.has(job.queue_id)) continue;
-        pollingIdsRef.current.add(job.queue_id);
-        try {
-          const res = await api.retrieveVideo({
-            queue_id: job.queue_id,
-            model: job.model,
-            prompt: job.prompt,
-            delete_media_on_completion: true,
-          });
-          const upperStatus = String(res.status || '').toUpperCase();
-          if (upperStatus === 'COMPLETED') {
-            setJobs((prev) => prev.filter((j) => j.queue_id !== job.queue_id));
-            onGalleryUpdated();
-          } else if (upperStatus === 'FAILED' || upperStatus === 'ERROR' || upperStatus === 'CANCELLED') {
-            setJobs((prev) => prev.filter((j) => j.queue_id !== job.queue_id));
-            setError(`영상 생성 실패 (${job.model}): ${res.error || res.status}`);
-          } else {
-            setJobs((prev) =>
-              prev.map((j) =>
-                j.queue_id === job.queue_id
-                  ? {
-                      ...j,
-                      status: res.status || 'PROCESSING',
-                      elapsed: res.execution_duration ? Math.round(res.execution_duration / 1000) : j.elapsed,
-                      eta: res.average_execution_time ? Math.round(res.average_execution_time / 1000) : j.eta,
-                    }
-                  : j
-              )
-            );
-          }
-        } catch (err: any) {
-          const msg = String(err.message || '');
-          setError(`Job ${job.queue_id}: ${msg}`);
-          if (msg.includes('(400)') || msg.includes('(404)') || msg.includes('(422)')) {
-            setJobs((prev) => prev.filter((j) => j.queue_id !== job.queue_id));
-          }
-        } finally {
-          pollingIdsRef.current.delete(job.queue_id);
-        }
-      }
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [jobs, onGalleryUpdated]);
-
   const buildPayload = () => {
     const payload: Record<string, any> = {
       model: modelId,
@@ -220,11 +164,12 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     if (constraints.resolutions?.length) payload.resolution = resolution;
     if (constraints.audio_configurable) payload.audio = audioEnabled;
     if (negativePrompt.trim()) payload.negative_prompt = negativePrompt.trim();
-    if (startImage) payload.image_url = startImage;
-    if (endImage) payload.end_image_url = endImage;
-    if (refImages.length > 0) payload.reference_image_urls = refImages;
-    if (inputVideo) payload.video_url = inputVideo;
-    if (inputAudio) payload.audio_url = inputAudio;
+    // Files chosen for another model stay picked, but go only to a model that takes them
+    if (isI2V && startImage) payload.image_url = startImage;
+    if (isI2V && endImage) payload.end_image_url = endImage;
+    if (isR2V && refImages.length > 0) payload.reference_image_urls = refImages;
+    if (supportsVideoIn && inputVideo) payload.video_url = inputVideo;
+    if (supportsAudioIn && inputAudio) payload.audio_url = inputAudio;
     return payload;
   };
 
@@ -252,12 +197,9 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
     try {
       const res = await api.queueVideo(buildPayload());
       if (res.queue_id) {
-        setJobs((prev) => [
-          { queue_id: res.queue_id, model: res.model || modelId, prompt: prompt.trim(), status: 'QUEUED' },
-          ...prev,
-        ]);
+        void refreshJobs();
         setMobilePane('gallery');
-        showToast('영상 생성 작업이 대기열에 등록되었습니다.', 'success');
+        showToast('영상 생성 작업이 등록되었습니다. 이 화면을 떠나도 완성되면 갤러리에 저장됩니다.', 'success');
       }
       return true;
     } catch (err: any) {
@@ -269,6 +211,23 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
   };
 
   const videoGallery = useMemo(() => gallery.filter((g) => g.kind === 'video'), [gallery]);
+
+  const deleteItem = async (item: GalleryItem) => {
+    const ok = await askConfirm({
+      title: '영상 삭제',
+      message: '이 영상을 로컬 갤러리에서 영구 삭제할까요?',
+      confirmText: '삭제',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteGalleryItem(item.id);
+      onGalleryUpdated();
+      showToast('영상을 삭제했습니다.', 'info');
+    } catch (err: any) {
+      showToast(`삭제하지 못했습니다: ${err?.message || '오류'}`, 'error');
+    }
+  };
 
   const handleVideoContextMenu = (e: React.MouseEvent, item: GalleryItem) => {
     const absUrl = item.url.startsWith('http') ? item.url : `${window.location.origin}${item.url}`;
@@ -358,18 +317,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
           label: '갤러리에서 삭제',
           icon: Trash2,
           danger: true,
-          onSelect: async () => {
-            const ok = await askConfirm({
-              title: '영상 삭제',
-              message: '이 영상을 로컬 갤러리에서 영구 삭제할까요?',
-              confirmText: '삭제',
-              danger: true,
-            });
-            if (!ok) return;
-            await api.deleteGalleryItem(item.id);
-            onGalleryUpdated();
-            showToast('영상을 삭제했습니다.', 'info');
-          },
+          onSelect: () => deleteItem(item),
         },
       ],
     });
@@ -505,6 +453,11 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
         </div>
 
         {/* Dynamic Media Input Slots */}
+        {!isI2V && startImage && (
+          <p className="text-[11px] text-amber-300">
+            이 모델은 시작 이미지를 쓰지 않아요. 아래 이미지로 만들려면 image-to-video 모델을 골라 주세요.
+          </p>
+        )}
         {(isI2V || startImage) && (
           <div className="grid grid-cols-2 gap-2">
             <div>
@@ -855,10 +808,7 @@ export const VideoStudio: React.FC<VideoStudioProps> = ({
                       </a>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.deleteGalleryItem(item.id);
-                          onGalleryUpdated();
-                        }}
+                        onClick={() => void deleteItem(item)}
                         className="p-1.5 rounded-xl hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer transition"
                         title="삭제"
                         aria-label="삭제"

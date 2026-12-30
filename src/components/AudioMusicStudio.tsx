@@ -26,6 +26,7 @@ import {
 import { api } from '../api';
 import type { GalleryItem, VeniceModel } from '../types';
 import { safeReadClipboard, useContextMenu } from './ContextMenu';
+import { useMediaJobs } from './useMediaJobs';
 import { GlassButton } from './liquid-glass/glass-button';
 import { GlassActionButton } from './liquid-glass/glass-action-button';
 import { GlassTabs } from './liquid-glass/glass-tabs';
@@ -110,11 +111,12 @@ export const AudioMusicStudio: React.FC<AudioMusicStudioProps> = ({
   const [musicDuration, setMusicDuration] = useState(60);
   const [musicQuote, setMusicQuote] = useState('');
   const [musicBusy, setMusicBusy] = useState(false);
-  const [musicJobs, setMusicJobs] = useState<Array<{ queue_id: string; model: string; prompt: string; status: string }>>([]);
+  const { jobs: musicJobs, refresh: refreshMusicJobs } = useMediaJobs('music', onGalleryUpdated, (job) =>
+    setError(`음악 생성 실패 (${job.model}): ${job.error || job.status}`)
+  );
 
   const asrInputRef = useRef<HTMLInputElement>(null);
   const cloneInputRef = useRef<HTMLInputElement>(null);
-  const pollingMusicIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (incomingTtsText) {
@@ -191,45 +193,6 @@ export const AudioMusicStudio: React.FC<AudioMusicStudioProps> = ({
       setVoice(availableVoices[0]);
     }
   }, [availableVoices]);
-
-  // Poll music jobs with in-flight deduplication and failure cleanup
-  useEffect(() => {
-    if (musicJobs.length === 0) return;
-    const timer = setInterval(async () => {
-      for (const job of musicJobs) {
-        if (pollingMusicIdsRef.current.has(job.queue_id)) continue;
-        pollingMusicIdsRef.current.add(job.queue_id);
-        try {
-          const res = await api.retrieveMusic({
-            queue_id: job.queue_id,
-            model: job.model,
-            prompt: job.prompt,
-          });
-          const upperStatus = String(res.status || '').toUpperCase();
-          if (upperStatus === 'COMPLETED') {
-            setMusicJobs((prev) => prev.filter((j) => j.queue_id !== job.queue_id));
-            onGalleryUpdated();
-          } else if (upperStatus === 'FAILED' || upperStatus === 'ERROR' || upperStatus === 'CANCELLED') {
-            setMusicJobs((prev) => prev.filter((j) => j.queue_id !== job.queue_id));
-            setError(`음악 생성 실패 (${job.model}): ${res.error || res.status}`);
-          } else {
-            setMusicJobs((prev) =>
-              prev.map((j) => (j.queue_id === job.queue_id ? { ...j, status: res.status || 'PROCESSING' } : j))
-            );
-          }
-        } catch (err: any) {
-          const msg = String(err.message || '');
-          setError(msg);
-          if (msg.includes('(400)') || msg.includes('(404)') || msg.includes('(422)')) {
-            setMusicJobs((prev) => prev.filter((j) => j.queue_id !== job.queue_id));
-          }
-        } finally {
-          pollingMusicIdsRef.current.delete(job.queue_id);
-        }
-      }
-    }, 4500);
-    return () => clearInterval(timer);
-  }, [musicJobs, onGalleryUpdated]);
 
   const audioGallery = useMemo(() => gallery.filter((g) => g.kind === 'audio'), [gallery]);
 
@@ -312,12 +275,9 @@ export const AudioMusicStudio: React.FC<AudioMusicStudioProps> = ({
         lyrics_prompt: !musicInstrumental && musicLyrics.trim() ? musicLyrics.trim() : undefined,
       });
       if (res.queue_id) {
-        setMusicJobs((prev) => [
-          { queue_id: res.queue_id, model: res.model || musicModelId, prompt: musicPrompt.trim(), status: 'QUEUED' },
-          ...prev,
-        ]);
+        void refreshMusicJobs();
         setMobilePane('gallery');
-        showToast('음악 생성이 대기열에 등록되었습니다.', 'success');
+        showToast('음악 생성이 등록되었습니다. 이 화면을 떠나도 완성되면 갤러리에 저장됩니다.', 'success');
       }
       return true;
     } catch (err: any) {
@@ -325,6 +285,23 @@ export const AudioMusicStudio: React.FC<AudioMusicStudioProps> = ({
       return false;
     } finally {
       setMusicBusy(false);
+    }
+  };
+
+  const deleteItem = async (item: GalleryItem) => {
+    const ok = await askConfirm({
+      title: '오디오 삭제',
+      message: '이 오디오 파일을 로컬 라이브러리에서 영구 삭제할까요?',
+      confirmText: '삭제',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.deleteGalleryItem(item.id);
+      onGalleryUpdated();
+      showToast('오디오 파일을 삭제했습니다.', 'info');
+    } catch (err: any) {
+      showToast(`삭제하지 못했습니다: ${err?.message || '오류'}`, 'error');
     }
   };
 
@@ -418,18 +395,7 @@ export const AudioMusicStudio: React.FC<AudioMusicStudioProps> = ({
           label: '라이브러리에서 삭제',
           icon: Trash2,
           danger: true,
-          onSelect: async () => {
-            const ok = await askConfirm({
-              title: '오디오 삭제',
-              message: '이 오디오 파일을 로컬 라이브러리에서 영구 삭제할까요?',
-              confirmText: '삭제',
-              danger: true,
-            });
-            if (!ok) return;
-            await api.deleteGalleryItem(item.id);
-            onGalleryUpdated();
-            showToast('오디오 파일을 삭제했습니다.', 'info');
-          },
+          onSelect: () => deleteItem(item),
         },
       ],
     });
@@ -1024,10 +990,7 @@ export const AudioMusicStudio: React.FC<AudioMusicStudioProps> = ({
                       </a>
                       <button
                         type="button"
-                        onClick={async () => {
-                          await api.deleteGalleryItem(item.id);
-                          onGalleryUpdated();
-                        }}
+                        onClick={() => void deleteItem(item)}
                         className="p-1.5 rounded-xl hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer transition"
                         title="삭제"
                         aria-label="삭제"

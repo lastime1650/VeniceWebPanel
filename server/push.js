@@ -5,9 +5,8 @@
 //   iOS / iPadOS home-screen apps) and WNS (Edge on Windows).
 // The payload is end-to-end encrypted for the receiving browser: push services see only ciphertext.
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import path from 'node:path';
-import { DATA_DIR, loadSettings } from './config.js';
+import { DATA_DIR, loadSettings, readJsonDurable, writeJsonSync } from './config.js';
 
 const PUSH_DIR = path.join(DATA_DIR, 'push');
 const VAPID_FILE = path.join(PUSH_DIR, 'vapid.json'); // private key: never printed or sent anywhere
@@ -30,27 +29,20 @@ const PUSH_HOSTS = [
 const b64u = (buf) => Buffer.from(buf).toString('base64url');
 const unb64u = (s) => Buffer.from(String(s || ''), 'base64url');
 
-function writeAtomic(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, text, { mode: 0o600 });
-  fs.renameSync(tmp, file);
-}
-
 // ---------- VAPID keys ----------
 let vapid = null;
 function vapidKeys() {
   if (vapid) return vapid;
-  try {
-    const saved = JSON.parse(fs.readFileSync(VAPID_FILE, 'utf8'));
-    const privateKey = crypto.createPrivateKey({ key: saved.privateJwk, format: 'jwk' });
-    vapid = { publicKey: saved.publicKey, privateKey };
+  // New keys end every device's subscription: only a missing or broken file (without a backup) gets new ones
+  const saved = readJsonDurable(VAPID_FILE, null, (d) => Boolean(d?.publicKey && crypto.createPrivateKey({ key: d.privateJwk, format: 'jwk' })));
+  if (saved) {
+    vapid = { publicKey: saved.publicKey, privateKey: crypto.createPrivateKey({ key: saved.privateJwk, format: 'jwk' }) };
     return vapid;
-  } catch {}
+  }
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const jwk = publicKey.export({ format: 'jwk' });
   const raw = Buffer.concat([Buffer.from([4]), unb64u(jwk.x), unb64u(jwk.y)]); // uncompressed P-256 point
-  writeAtomic(VAPID_FILE, JSON.stringify({ publicKey: b64u(raw), privateJwk: privateKey.export({ format: 'jwk' }), createdAt: new Date().toISOString() }));
+  writeJsonSync(VAPID_FILE, { publicKey: b64u(raw), privateJwk: privateKey.export({ format: 'jwk' }), createdAt: new Date().toISOString() }, { mode: 0o600 });
   vapid = { publicKey: b64u(raw), privateKey };
   return vapid;
 }
@@ -115,18 +107,13 @@ export function encryptPayload(plaintext, p256dh, auth, { salt = crypto.randomBy
 let devicesCache = null;
 function loadDevices() {
   if (devicesCache) return devicesCache;
-  try {
-    const d = JSON.parse(fs.readFileSync(DEVICES_FILE, 'utf8'));
-    devicesCache = Array.isArray(d.devices) ? d.devices : [];
-  } catch {
-    devicesCache = [];
-  }
+  devicesCache = readJsonDurable(DEVICES_FILE, { devices: [] }, (d) => Array.isArray(d?.devices)).devices;
   return devicesCache;
 }
 
 function saveDevices() {
   try {
-    writeAtomic(DEVICES_FILE, JSON.stringify({ devices: devicesCache || [] }, null, 2));
+    writeJsonSync(DEVICES_FILE, { devices: devicesCache || [] }, { indent: 2, mode: 0o600 });
   } catch (err) {
     console.warn('[push] could not save devices:', err.message);
   }

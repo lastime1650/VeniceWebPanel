@@ -38,6 +38,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { api, streamDeepResearch } from '../api';
+import { usePageShown } from '../liveEvents';
 import type {
   AgentHookConfig,
   AgentRunStats,
@@ -66,6 +67,15 @@ import { Switch } from './liquid-glass/controls/Switch';
 import { Checkbox } from './liquid-glass/controls/Checkbox';
 
 /** 보이지 않는 이름표: 자리표시만 쓰던 줄에서 GlassSelect 가 48 px 한 줄로 서게 (이름은 화면 읽기 프로그램용) */
+/** A button's work: a failure is shown instead of being lost. */
+const attempt = async (work: () => Promise<unknown>, showToast: ReturnType<typeof useContextMenu>['showToast']) => {
+  try {
+    await work();
+  } catch (err: any) {
+    showToast(err?.message || '요청을 처리하지 못했습니다.', 'error');
+  }
+};
+
 const srLabel = (text: string) => <span className="sr-only">{text}</span>;
 /** 주 동작 색 유리 (indigo 그라데이션 버튼의 단색판) */
 const PRIMARY = 'bg-indigo-500 text-white';
@@ -82,6 +92,7 @@ export const WindowsComputerUseSection: React.FC<{
   onSendToChat: (payload: { mode?: 'chat' | 'agent'; prompt?: string; attachment?: Attachment }) => void;
 }> = ({ onSendToChat }) => {
   const { copyText, showToast, askConfirm, openMediaViewer } = useContextMenu();
+  const act = (work: () => Promise<unknown>) => attempt(work, showToast);
   const [monitors, setMonitors] = useState<DesktopMonitorInfo[]>([]);
   const [monitorIdx, setMonitorIdx] = useState(0);
   const [liveStreaming, setLiveStreaming] = useState(false);
@@ -93,7 +104,7 @@ export const WindowsComputerUseSection: React.FC<{
   } | null>(null);
   const [showGrid, setShowGrid] = useState(false);
   const [clickMode, setClickMode] = useState<'left' | 'double' | 'right' | 'drag'>('left');
-  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number } | null>(null);
+  const [dragOrigin, setDragOrigin] = useState<{ x: number; y: number; monitorIndex: number } | null>(null);
   const [frame, setFrame] = useState<{
     dataUrl: string;
     width: number;
@@ -131,8 +142,9 @@ export const WindowsComputerUseSection: React.FC<{
   }, [loadMeta]);
 
   // Live SSE Display + AI Virtual Cursor Stream
+  const pageShown = usePageShown();
   useEffect(() => {
-    if (!liveStreaming) return;
+    if (!liveStreaming || !pageShown) return;
     const es = new EventSource(`/api/desktop/stream?monitor=${monitorIdx}`);
     es.addEventListener('frame', (evt) => {
       try {
@@ -159,7 +171,7 @@ export const WindowsComputerUseSection: React.FC<{
       } catch {}
     });
     return () => es.close();
-  }, [liveStreaming, monitorIdx]);
+  }, [liveStreaming, monitorIdx, pageShown]);
 
   const captureOnce = async () => {
     setBusy(true);
@@ -178,11 +190,13 @@ export const WindowsComputerUseSection: React.FC<{
     const rect = imgRef.current.getBoundingClientRect();
     const x = Math.round(((e.clientX - rect.left) / rect.width) * frame.width);
     const y = Math.round(((e.clientY - rect.top) / rect.height) * frame.height);
+    // The monitor in the picture, which is still the previous one right after another was chosen
+    const monitorIndex = frame.monitorIndex ?? monitorIdx;
 
     try {
       if (clickMode === 'drag') {
-        if (!dragOrigin) {
-          setDragOrigin({ x, y });
+        if (!dragOrigin || dragOrigin.monitorIndex !== monitorIndex) {
+          setDragOrigin({ x, y, monitorIndex });
           showToast(`드래그 시작점 (${x}, ${y}) 지정 — 끝점을 클릭하세요.`, 'info');
           return;
         }
@@ -192,7 +206,7 @@ export const WindowsComputerUseSection: React.FC<{
           startY: dragOrigin.y,
           endX: x,
           endY: y,
-          monitorIndex: monitorIdx,
+          monitorIndex,
           actor: 'user',
         });
         setDragOrigin(null);
@@ -204,7 +218,7 @@ export const WindowsComputerUseSection: React.FC<{
           y,
           button: clickMode === 'right' ? 'right' : 'left',
           doubleClick: clickMode === 'double',
-          monitorIndex: monitorIdx,
+          monitorIndex,
           actor: 'user',
         });
         showToast(`PC 화면 ${clickMode === 'double' ? '더블클릭' : clickMode === 'right' ? '우클릭' : '클릭'} (${x}, ${y})`, 'info');
@@ -301,7 +315,7 @@ export const WindowsComputerUseSection: React.FC<{
                 icon={emergencyStopped ? <ShieldAlert /> : <ShieldCheck />}
                 iconPosition="start"
                 title="AI 데스크톱 조작 즉시 차단 Kill Switch"
-                onClick={async () => {
+                onClick={() => act(async () => {
                   const st = await api.setDesktopEmergencyStop(!emergencyStopped);
                   setEmergencyStopped(st.emergencyStopped);
                   showToast(
@@ -310,7 +324,7 @@ export const WindowsComputerUseSection: React.FC<{
                       : 'Windows 원격 제어가 재개되었습니다.',
                     st.emergencyStopped ? 'error' : 'success'
                   );
-                }}
+                })}
               >
                 {emergencyStopped ? '차단됨 (재개)' : '긴급 중지'}
               </GlassButton>
@@ -540,11 +554,11 @@ export const WindowsComputerUseSection: React.FC<{
               size="sm"
               icon={<ClipboardPaste />}
               iconPosition="start"
-              onClick={async () => {
+              onClick={() => act(async () => {
                 const res = await api.readDesktopClipboard();
                 setClipText(res.text || '');
                 showToast('PC 클립보드를 불러왔습니다.', 'info');
-              }}
+              })}
             >
               PC에서 읽기
             </GlassButton>
@@ -562,10 +576,10 @@ export const WindowsComputerUseSection: React.FC<{
               className={`flex-1 ${PRIMARY}`}
               icon={<ClipboardPaste />}
               iconPosition="start"
-              onClick={async () => {
+              onClick={() => act(async () => {
                 await api.writeDesktopClipboard(clipText);
                 showToast('Windows PC 클립보드에 전송했습니다.', 'success');
-              }}
+              })}
             >
               PC로 전송
             </GlassButton>
@@ -656,6 +670,7 @@ export const DeepResearchSection: React.FC<{
   onSendToChat: (payload: { mode?: 'chat' | 'agent'; prompt?: string }) => void;
 }> = ({ settings, textModels, onSendToChat }) => {
   const { showToast } = useContextMenu();
+  const act = (work: () => Promise<unknown>) => attempt(work, showToast);
   const [topic, setTopic] = useState('');
   const [depth, setDepth] = useState<'quick' | 'standard' | 'deep'>('standard');
   const [model, setModel] = useState(settings.defaultAgentModel || textModels[0]?.id || '');
@@ -906,11 +921,11 @@ export const DeepResearchSection: React.FC<{
                     <div className="text-xs font-medium text-slate-100 line-clamp-2">{r.topic}</div>
                     <button
                       type="button"
-                      onClick={async (e) => {
+                      onClick={(e) => act(async () => {
                         e.stopPropagation();
                         const res = await api.deleteResearchReport(r.id);
                         setReports(res.reports || []);
-                      }}
+                      })}
                       className="p-1 rounded-lg hover:bg-rose-500/20 text-slate-500 hover:text-rose-300 cursor-pointer shrink-0 transition-colors"
                       title="리포트 삭제"
                       aria-label="리포트 삭제"
@@ -936,6 +951,7 @@ export const DeepResearchSection: React.FC<{
 // =========================================================================
 export const AgentHooksSection: React.FC<{ settings: PublicSettings }> = ({ settings }) => {
   const { showToast } = useContextMenu();
+  const act = (work: () => Promise<unknown>) => attempt(work, showToast);
   const [hooks, setHooks] = useState<AgentHookConfig[]>([]);
   const [name, setName] = useState('');
   const [event, setEvent] = useState<'post_edit' | 'pre_commit' | 'post_turn'>('post_edit');
@@ -1103,20 +1119,20 @@ export const AgentHooksSection: React.FC<{ settings: PublicSettings }> = ({ sett
                   size="sm"
                   label={h.enabled ? '켜짐' : '꺼짐'}
                   checked={h.enabled}
-                  onChange={async () => {
+                  onChange={() => act(async () => {
                     const res = await api.toggleHook(h.id);
                     setHooks(res.hooks || []);
-                  }}
+                  })}
                 />
                 <GlassButton
                   size="sm"
                   aria-label="Hook 삭제"
                   icon={<Trash2 className="text-rose-400" />}
                   className="w-8 !px-0"
-                  onClick={async () => {
+                  onClick={() => act(async () => {
                     const res = await api.deleteHook(h.id);
                     setHooks(res.hooks || []);
-                  }}
+                  })}
                 />
               </div>
             </div>
@@ -1232,6 +1248,7 @@ const AgentOutcomeStats: React.FC<{ stats: AgentRunStats; days: number }> = ({ s
 
 export const AnalyticsBackupSection: React.FC = () => {
   const { showToast, askConfirm } = useContextMenu();
+  const act = (work: () => Promise<unknown>) => attempt(work, showToast);
   const [data, setData] = useState<UsageAnalyticsSummary | null>(null);
   // GET /api/analytics/budget (shared contract C4); null on servers that do not enforce a budget yet
   const [budget, setBudget] = useState<BudgetStatus | null>(null);
@@ -1279,7 +1296,7 @@ export const AnalyticsBackupSection: React.FC = () => {
                 size="sm"
                 material="tinted"
                 className="bg-[#481c2b] text-rose-100"
-                onClick={async () => {
+                onClick={() => act(async () => {
                   const ok = await askConfirm({
                     title: '사용량 기록 초기화',
                     message: '로컬 usage-log.json 통계를 모두 비울까요?',
@@ -1289,7 +1306,7 @@ export const AnalyticsBackupSection: React.FC = () => {
                   if (!ok) return;
                   await api.clearUsageAnalytics();
                   load();
-                }}
+                })}
               >
                 기록 초기화
               </GlassButton>
@@ -1418,7 +1435,8 @@ export const AnalyticsBackupSection: React.FC = () => {
             <h3 className="text-sm font-semibold text-slate-100">원클릭 전체 백업 / 복원 (ZIP)</h3>
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            영구 메모리, 글로벌 스킬, 대화 세션, MCP 서버, Cron 스케줄, 자동 검증 Hooks, 사용량 기록 및 설정을 하나의 ZIP 파일로 내보내거나 복원합니다.
+            작업 폴더별 메모리, 캐릭터 기억, 글로벌 스킬, 대화 세션, 체크포인트, 리서치 보고서, MCP 서버, Cron 스케줄, 자동 검증 Hooks, 사용량 기록 및 설정을 하나의 ZIP 파일로 내보내거나 복원합니다.
+            갤러리의 이미지·영상·음악 파일(data/media)은 들어가지 않습니다.
           </p>
 
           {/* 바로 아래 내려받기 링크에 곧장 반영되는 켜고 끄기 → Switch */}
@@ -1451,14 +1469,17 @@ export const AnalyticsBackupSection: React.FC = () => {
                 if (!file) return;
                 const ok = await askConfirm({
                   title: '백업 ZIP 복원',
-                  message: `"${file.name}" 백업으로 현재 메모리·세션·설정을 복원할까요?`,
+                  message: `"${file.name}" 백업으로 현재 메모리·세션·설정을 바꿀까요? 지금 내용은 data/restore-safety 폴더에 보관합니다.`,
                   confirmText: '복원 실행',
                 });
                 if (!ok) return;
                 setRestoring(true);
                 try {
                   const res = await api.restoreBackupZip(file);
-                  showToast(`${res.restored.length}개 항목 복원 완료! 새로고침하면 모두 반영됩니다.`, 'success');
+                  const left = res.skipped.length ? ` 복원하지 못한 항목: ${res.skipped.join(', ')}` : '';
+                  showToast(`${res.restored.length}개 항목을 복원했습니다. 화면을 새로고침합니다.${left}`, 'success');
+                  // This page still shows (and would save) what was there before
+                  window.setTimeout(() => window.location.reload(), res.skipped.length ? 6000 : 1500);
                 } catch (err: any) {
                   showToast(`복원 실패: ${err.message}`, 'error');
                 } finally {
