@@ -10,9 +10,9 @@ const pathParam = {type:'string',description:'File relative to the current works
 const tool = (name,description,properties,required) => ({type:'function',function:{
   name,description,parameters:{type:'object',properties,required}
 }});
-const checks = ['exists','absent','contains','sha256','bytes'];
+const checks = ['exists','absent','contains','not_contains','sha256','bytes'];
 export const evidenceTools = [
-  tool('assert_state','Test a file against a required result. For contains, sha256 or bytes, supply expected. A failed assertion cannot support completion.',
+  tool('assert_state','Test a file against a required result. For text use contains or not_contains with expected. Absent means the entire path must be missing and takes no expected value. Use sha256 or bytes only with an independently known expected value. Never guess a digest or size, or copy the result under test as its own expected value. A failed assertion cannot support completion.',
     {path:pathParam,check:{type:'string',enum:checks},expected:{type:'string',description:'Literal non-empty text, SHA-256 hex, or decimal byte count.'}},['path','check']),
   tool('artifact_diff','Compare two local text artifacts, including exact hashes, sizes and a bounded unified diff. Does not edit files.',
     {before:pathParam,after:pathParam},['before','after']),
@@ -57,7 +57,7 @@ async function textFile(root,file,max=512*1024) {
 
 export async function assertState(root,{path:file,check,expected,whole=false},signal) {
   if(!checks.includes(check))throw new Error('Unknown assertion.');
-  if(['contains','sha256','bytes'].includes(check) && (typeof expected!=='string'||!expected||expected.length>4096))
+  if(['contains','not_contains','sha256','bytes'].includes(check) && (typeof expected!=='string'||!expected||expected.length>4096))
     throw new Error('Supply expected as a non-empty string up to 4096 characters.');
   if(check==='sha256'&&!/^[a-f0-9]{64}$/i.test(expected))throw new Error('Expected a SHA-256 value.');
   if(check==='bytes'&&!/^\d{1,16}$/.test(expected))throw new Error('Expected an integer byte count.');
@@ -67,12 +67,12 @@ export async function assertState(root,{path:file,check,expected,whole=false},si
   let pass=check==='absent'?!stat:check==='exists'&&!!stat?.isFile();
   if(stat?.isFile()){
     if(check==='bytes')pass=stat.size===Number(expected);
-    if(check==='contains'){
+    if(check==='contains'||check==='not_contains'){
       const {text,info}=await textFile(root,file,2*1024*1024);
       facts.sha256=info.sha256;
       const at=text.indexOf(expected);
-      pass=whole ? text.replace(/\r?\n$/,'')===expected : at!==-1;
-      if(pass)facts.line=text.slice(0,at).split('\n').length;
+      pass=check==='not_contains' ? at===-1 : whole ? text.replace(/\r?\n$/,'')===expected : at!==-1;
+      if(pass&&at!==-1)facts.line=text.slice(0,at).split('\n').length;
     }
     if(check==='sha256'){
       const hash=createHash('sha256');

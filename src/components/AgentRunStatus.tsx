@@ -354,10 +354,14 @@ export function describeAgentError(e: Partial<RunErrorInfo> & Record<string, any
         action: 'budget',
       };
     }
+    case 'CHAT_STREAM_INVALID':
+      return { title: '응답 전송이 중단되었어요', detail: raw, action: 'retry' };
+    case 'CHAT_ATTACHMENT_INCOMPLETE':
+      return { title: '첨부 본문이 온전하지 않아요', detail: raw };
     case 'CONTEXT_PROTECTED':
       return {
         title: '보낼 내용이 모델의 입력 한도를 넘어요',
-        detail: '원문을 지키려고 요청을 보내지 않았어요. 대화를 압축하거나, 첨부를 줄이거나, 문맥이 더 큰 모델을 고른 뒤 다시 보내세요.',
+        detail: raw?.startsWith('첨부 본문') ? raw : '원문을 지키려고 요청을 보내지 않았어요. 대화를 압축하거나, 첨부를 줄이거나, 문맥이 더 큰 모델을 고른 뒤 다시 보내세요.',
         action: 'compact',
       };
     case 'AGENT_PAUSED':

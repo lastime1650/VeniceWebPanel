@@ -319,14 +319,16 @@ async function* readCompletion(payload,{watch,strict,trace,repair,overloadRetry}
   if (!res.body) throw new Error('Venice returned an empty stream body.');
 
   let finished = false;
+  const invalidChat = () => Object.assign(new Error('응답 스트림이 손상되었거나 정상 종료 신호가 없습니다. 부분 응답은 완료로 처리하지 않았습니다.'), {code:'CHAT_STREAM_INVALID'});
   const reader = res.body.getReader();
-  const decoder = new TextDecoder('utf-8');
+  const decoder = new TextDecoder('utf-8', {fatal:strict==='chat'});
   let buffer = '';
   const parseChunk = data => {
     if (!data) return;
     let parsed;
     try { parsed = JSON.parse(data); }
     catch {
+      if (strict==='chat') throw invalidChat();
       if (strict) throw new Error('Malformed data in model stream. Incomplete tool response discarded.');
       return;
     }
@@ -360,7 +362,10 @@ async function* readCompletion(payload,{watch,strict,trace,repair,overloadRetry}
         if (!line || line.startsWith(':')) continue;
         if (!line.startsWith('data:')) continue;
         const dataStr = line.slice(5).trim();
-        if (dataStr === '[DONE]') return;
+        if (dataStr === '[DONE]') {
+          if (strict==='chat' && !finished) throw invalidChat();
+          return;
+        }
         const parsed = parseChunk(dataStr);
         if (parsed) yield parsed;
       }
@@ -369,10 +374,14 @@ async function* readCompletion(payload,{watch,strict,trace,repair,overloadRetry}
     const tail = (buffer + decoder.decode()).trim();
     if (tail.startsWith('data:')) {
       const dataStr = tail.slice(5).trim();
-      if (dataStr === '[DONE]') return;
+      if (dataStr === '[DONE]') {
+        if (strict==='chat' && !finished) throw invalidChat();
+        return;
+      }
       const parsed = parseChunk(dataStr);
       if (parsed) yield parsed;
     }
+    if (strict==='chat' && !finished) throw invalidChat();
     if (strict && !finished) throw new Error('Interrupted stream before completion');
   } finally {
     reader.cancel().catch(()=>{});

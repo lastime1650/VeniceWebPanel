@@ -135,8 +135,13 @@ export function createQuestionFlow({state,sessionId,sessionName,settings,signal,
         delegated:'사용자는 결정을 위임함. 선택 주체는 에이전트 (알아서 하기)',
         timeout:'사용자 응답 없음. 선택 주체는 에이전트 (시간 만료)',
         autonomous:'사용자에게 묻지 않음. 선택 주체는 에이전트 (완전 자율 판단)'};
+      const fresh=skipped?[]:answersFor(form,input,source!=='user');
+      let pos=0;
+      const order=state.questionOrder;
+      const answers=skipped||!order ? fresh : order.map(a=>a??fresh[pos++]);
+      delete state.questionOrder;
       const result={source,attribution:attribution[source],formId:form.id,presented:source!=='autonomous',
-        answers:skipped?[]:answersFor(form,input,source!=='user'),...(reason?{reason}:{})};
+        answers,...(reason?{reason}:{})};
       clearTimeout(timer);
       pending.delete(form.id);
       entry.result=result;
@@ -161,7 +166,11 @@ export function createQuestionFlow({state,sessionId,sessionName,settings,signal,
   function start(args,step) {
     if(current)return;
     const questions=normalize(args,settings);
-    const previous=questions.map(q=>history.flatMap(h=>h.answers).find(a=>norm(a.question)===norm(q.question)));
+    // Never reinterpret a previous answer using a changed list of choices.
+    const previous=questions.map(q=>history.flatMap(h=>h.answers).findLast(a=>
+      norm(a.question)===norm(q.question) && a.allowMultiple===q.allowMultiple &&
+      a.recommendedOption===q.recommendedOption && a.options?.length===q.options.length &&
+      q.options.every((option,i)=>option===a.options[i])));
     if(previous.every(Boolean)) {
       current={result:{source:'previous',answers:previous}};
       return;
@@ -172,6 +181,7 @@ export function createQuestionFlow({state,sessionId,sessionName,settings,signal,
       freeText:settings.askUserFreeText!==false,showRecommendation:settings.askUserRecommend!==false,
       background:settings.askUserContinue!==false && args.canContinueWorking===true,
       independentFiles:(args.independentFiles||[]).filter(p=>!/(?:^|[\\/])\.\.(?:[\\/]|$)|^[/\\]|:/.test(p))};
+    if(previous.some(Boolean))state.questionOrder=previous.map(a=>a??null);
     launch(form);
   }
   function close(){current?.finish?.('cancelled');current=null;}
@@ -181,7 +191,7 @@ export function createQuestionFlow({state,sessionId,sessionName,settings,signal,
     get ready(){return !!current?.result;},
     get step(){return current?.form?.step;},
     allows(name,args,step){
-      if(['read_file','list_directory','search_files','grep_search','read_output','tool_search','code_inspect','project_inspect','git_status','artifact_diff','read_earlier_message'].includes(name))return true;
+      if(['read_file','list_directory','search_files','grep_search','read_output','recall_evidence','tool_search','code_inspect','project_inspect','git_status','artifact_diff','read_earlier_message'].includes(name))return true;
       if(name==='update_plan' && !args.ready_for_approval)return true;
       const f=current?.form;
       if(!f?.background || current.result || step<=f.step)return false;

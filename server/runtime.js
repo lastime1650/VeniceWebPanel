@@ -1065,9 +1065,11 @@ function liveTurn(sessionId) {
  * "한도:" after orchestrationMaxHops session-to-session messages without a user message.
  */
 export function enqueueMessage(sessionId, { text, attachments, origin = 'user', from = null, config,
-  delivery='next',runId,queuedId,hop } = {}) {
+  delivery='next',runId,queuedId,hop,approvePlan } = {}) {
   if(!['now','next'].includes(delivery))throw new Error('전달 방식을 확인하세요.');
   const turn=liveTurn(sessionId);
+  if(approvePlan && (origin!=='user'||isSessionBusy(sessionId)||!approvePlan.updatedAt||!approvePlan.createdAt))
+    throw new Error('실행 상태가 변경되었습니다. 최신 계획을 확인해 주세요.');
   if((runId && runId!==turn?.runId)||(!turn&&(queuedId||delivery==='now'))){
     throw new Error('대상 실행이 변경되었거나 종료되었습니다. 메시지를 다시 확인해 주세요.');
   }
@@ -1100,7 +1102,8 @@ export function enqueueMessage(sessionId, { text, attachments, origin = 'user', 
     id: crypto.randomUUID(), text: body, attachments, origin, from, enqueuedAt: nowIso(), hop: msgHop,
     persistentMode: origin === 'user' && config?.persistentMode === true,
     planMode: origin === 'user' && config?.planMode === true,
-    config: origin === 'user' && config?.persistentMode === true ? config : undefined,
+    config: origin === 'user' ? structuredClone(config || e.runConfigOverride || {}) : undefined,
+    ...(approvePlan ? {approvePlan:{createdAt:approvePlan.createdAt,updatedAt:approvePlan.updatedAt}} : {}),
   });
   queues.set(sessionId, q);
   if (!runs.has(sessionId)) {
@@ -1343,6 +1346,7 @@ function lightAttachments(atts) {
     name: a.name,
     mimeType: a.mimeType,
     size: a.size,
+    extractedChars: a.extractedChars,
     // A live camera sends pictures with every sentence: they are seen once and not kept with the chat
     dataUrl: a.kind === 'image' && !a.live && (a.dataUrl?.length || 0) < 350_000 ? a.dataUrl : undefined,
   }));
@@ -1578,6 +1582,8 @@ function applyTurnEvent(st, event, data) {
     case 'done':
       st.done = true;
       delete a.liveContext;
+      if (data?.chatWarning) a.chatWarning = String(data.chatWarning);
+      if (data?.chatReconciled) a.chatReconciled = true;
       if (data?.aborted) st.aborted = true;
       if (typeof data?.outcome === 'string') st.outcome = data.outcome;
       if (typeof data?.verified === 'boolean') st.verified = data.verified;
@@ -1973,6 +1979,12 @@ async function startRun(sessionId, item) {
     session = await mutateSessions((list) => {
       const s = list.find((x) => x.id === sessionId);
       if (!s) throw new Error(`세션이 저장소에 없습니다: ${sessionId}`);
+      if(item.approvePlan && !restored) {
+        const version=item.approvePlan;
+        if(!s.plan?.readyForApproval || s.plan.createdAt!==version.createdAt || s.plan.updatedAt!==version.updatedAt)
+          throw new Error('승인할 계획이 변경되었습니다. 최신 계획을 확인해 주세요.');
+        s.plan={...s.plan,readyForApproval:false};
+      }
       if (restored) {
         if (s.messages?.at(-1)?.id !== restored.assistantId || s.messages.at(-2)?.id !== restored.userId) throw new Error('복원 대상 대화가 변경되었습니다.');
         Object.assign(userMsg, s.messages.at(-2));

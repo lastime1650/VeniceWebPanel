@@ -59,6 +59,8 @@ export function planStateLabel(plan: AgentPlanState, streaming: boolean): { labe
   const cancelled = plan.steps.some((s) => s.status === 'cancelled');
   if (plan.readyForApproval) return { label: '사용자 확인 대기', short: '확인 대기', cls: 'text-amber-300 bg-amber-500/12 border-amber-400/25' };
   if (cancelled) return { label: '중단됨', short: '중단됨', cls: 'text-rose-300 bg-rose-500/12 border-rose-400/25' };
+  if (plan.provisionalFrom != null) return { label: '임시 계획', short: '임시', cls: 'text-sky-300 bg-sky-400/10 border-sky-400/25' };
+  if (plan.steps.length && plan.steps.every(s=>s.status==='skipped')) return {label:'전체 건너뜀', short:'건너뜀', cls:'text-slate-300 bg-white/5 border-white/10'};
   if (planIsFinished(plan)) return { label: '완료', short: '완료', cls: 'text-emerald-300 bg-emerald-500/12 border-emerald-400/25' };
   if (streaming) return { label: '진행 중', short: '진행 중', cls: 'text-sky-300 bg-sky-500/12 border-sky-400/25' };
   return { label: '진행 중 계획 남음', short: '계획 남음', cls: 'text-slate-200 bg-[#292a33]/45 border-white/10' };
@@ -74,7 +76,7 @@ export const AgentPlanDock: React.FC<Props> = ({ plan, streaming, collapsed, onT
   const cancelled = plan.steps.filter((s) => s.status === 'cancelled').length;
   const current = plan.steps.find((s) => s.status === 'in_progress') || null;
   const finished = planIsFinished(plan);
-  const progress = total > 0 ? ((done + skipped) / total) * 100 : 0;
+  const progress = total > 0 ? (done / total) * 100 : 0;
   const state = planStateLabel(plan, streaming);
 
   // Keep the current step in view inside the scrollable list.
@@ -120,7 +122,7 @@ export const AgentPlanDock: React.FC<Props> = ({ plan, streaming, collapsed, onT
           )}
           <span className="shrink-0 font-mono text-[10.5px] text-slate-400 tabular-nums">
             <span className="sr-only">완료 단계 </span>
-            {done}/{total}
+            {done}/{total}{skipped > 0 && <span className="ml-1">· 건너뜀 {skipped}</span>}
           </span>
           <span className={`shrink-0 px-1.5 py-px rounded-md border text-[10px] font-medium ${state.cls}`} title={state.label}>
             {/* Phones show the short form (room for the plan title); screen readers always get the full label */}

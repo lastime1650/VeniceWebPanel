@@ -1,5 +1,6 @@
 // One journal per active session. The server alone owns the execution cursor.
 // A model never supplies an ID, a resume command or a serialized tool invocation.
+import {prepareJournal,restoreJournal} from './persistentJournal.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -18,6 +19,7 @@ export function pendingJobs() {
     if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
     try {
       const data = JSON.parse(fs.readFileSync(path.join(folder, file), 'utf8'));
+      if(data.version===2)restoreJournal(path.join(folder,file),data);
       if (data.version === 1 && data.userId && data.assistantId && data.config?.model &&
           filename(data.sessionId) === path.join(folder, file)) records.push(data);
     } catch (e) {
@@ -38,7 +40,14 @@ export function dropJob(id) {
   lateDrops.delete(file);
   const attempt = (left) => {
     try {
-      whenUnlocked(() => fs.unlinkSync(file));
+      whenUnlocked(() => fs.rmSync(file,{force:true}));
+      if(fs.existsSync(folder)){
+        const prefix=path.basename(file)+'.';
+        for(const name of fs.readdirSync(folder)){
+          if(name.startsWith(prefix)&&/^[a-f0-9-]{36}\.ndjson$/.test(name.slice(prefix.length)))
+            whenUnlocked(()=>fs.rmSync(path.join(folder,name),{force:true}));
+        }
+      }
       lateDrops.delete(file);
     } catch (err) {
       if (err.code === 'ENOENT') return void lateDrops.delete(file);
@@ -168,8 +177,10 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       const file = filename(sessionId);
       const temp = file + '.' + randomUUID() + '.tmp';
       try {
-        fs.writeFileSync(temp, JSON.stringify(data), { flag: 'wx', mode: 0o600, flush: forceFlush });
+        const journal=prepareJournal(file,data,forceFlush);
+        fs.writeFileSync(temp, JSON.stringify(journal.payload), { flag: 'wx', mode: 0o600, flush: forceFlush });
         whenUnlocked(() => fs.renameSync(temp, file));
+        journal.commit?.();
         clearTimeout(lateDrops.get(file)); // this file belongs to the current run again
         lateDrops.delete(file);
       } finally {

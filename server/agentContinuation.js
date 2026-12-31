@@ -12,6 +12,7 @@ export const PERSISTENT_INSTRUCTIONS = [
   'If you need approval or a decision only the user can make, use update_plan with ready_for_approval=true and explain the blocker.',
   'Treat later user guidance as part of this task. Answer questions briefly and return to unfinished work.',
   'Use wait_for_condition for a file, background process or timed wait instead of spending model calls polling.',
+  'Use recall_evidence to look up earlier observations from this run by ID, step or text after compaction or restart. A historical receipt is not a new check.',
   'If evidence contradicts your plan, revise only affected pending steps. Keep completed work and original constraints.',
   'For a question that only asks for information, answer it without starting unrelated work.',
 ].join('\n');

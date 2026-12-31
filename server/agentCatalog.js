@@ -48,11 +48,11 @@ export function chooseToolLoading({requested,setting,contextTokens,schemaTokens=
 }
 // Tiny windows: keep the structure (types, enums, required, limits) that the
 // validator uses, drop parameter prose and shorten the function description.
-function stripDescriptions(s){
+function stripDescriptions(s, propertyMap=false){
   if(!s||typeof s!=='object')return s;
-  if(Array.isArray(s))return s.map(stripDescriptions);
+  if(Array.isArray(s))return s.map(item=>stripDescriptions(item));
   const out={};
-  for(const [k,v] of Object.entries(s))if(k!=='description')out[k]=stripDescriptions(v);
+  for(const [k,v] of Object.entries(s))if(propertyMap || k!=='description')out[k]=stripDescriptions(v,!propertyMap&&k==='properties');
   return out;
 }
 const firstSentence=(text,max)=>String(text||'').split(/(?<=[.!?])\s/)[0].slice(0,max);

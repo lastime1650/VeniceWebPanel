@@ -54,6 +54,7 @@ export interface Attachment {
   base64?: string;
   audioFormat?: string;
   extractedText?: string;
+  extractedChars?: number;
 }
 
 export interface ToolEventItem {
@@ -155,6 +156,8 @@ export interface ChatMessage {
   serverAdded?: boolean;
   /** Assistant turns: how the run ended, whether the server verified it, and the model that answered. */
   outcome?: RunOutcome;
+  chatWarning?: string;
+  chatReconciled?: boolean;
   verified?: boolean;
   model?: string;
   error?: RunErrorInfo;
@@ -791,6 +794,8 @@ export interface PlanStep {
 
 export interface AgentPlanState {
   title: string;
+  /** Index of the first temporary row, absent once the agent supplies a full plan. */
+  provisionalFrom?: number;
   summary?: string;
   readyForApproval?: boolean;
   goal?: string;

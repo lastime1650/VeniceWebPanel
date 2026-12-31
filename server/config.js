@@ -35,7 +35,7 @@ ensureDataDirs();
 const DEFAULT_SETTINGS = {
   apiKey: '',
   baseUrl: 'https://api.venice.ai/api/v1',
-  defaultChatModel: 'venice-uncensored-1-2',
+  defaultChatModel: 'deepseek-v4-1-flash-1214-unrestricted',
   defaultAgentModel: 'gemini-4-neon',
   defaultImageModel: 'seedream-v5-5',
   defaultEditModel: 'qwen-edit-uncensored',

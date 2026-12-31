@@ -221,7 +221,7 @@ registerRealtimeRoutes(app, upload);
 // HEALTH & SETTINGS
 // =========================================================================
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, name: 'Venice Studio', host: HOST, port: PORT, chatProtocolVersion: 2, agentRuntimeVersion: 4, customToolVersion: 1,
+  res.json({ ok: true, name: 'Venice Studio', host: HOST, port: PORT, chatProtocolVersion: 2, chatQualityVersion: 2, agentRuntimeVersion: 4, customToolVersion: 1,
     streamGuardVersion: 1, modelIdleMs:idleLimit(),turnInputVersion:1,evidenceRecoveryVersion:1,livePlanVersion:1,proToolsVersion:1,projectScaleVersion:1,memoryEngineVersion,visualMemoryVersion:2,
     visualMemory:{...clipStatus(),indexing:photoIndexJobs(),sources:['web','commons','openverse','nasa','nature']},semanticMemory:{...vectorStatus(),...indexStatus()} });
 });
@@ -677,7 +677,7 @@ app.post('/api/runtime/sessions/:id/messages', asyncRoute(async (req, res) => {
     text: req.body?.text,
     attachments: Array.isArray(req.body?.attachments) ? req.body.attachments : undefined,
     origin: 'user',
-    delivery:req.body?.delivery,runId:req.body?.runId,queuedId:req.body?.queuedId,
+    delivery:req.body?.delivery,runId:req.body?.runId,queuedId:req.body?.queuedId,approvePlan:req.body?.approvePlan,
     config: req.body?.config && typeof req.body.config === 'object' ? req.body.config : undefined,
   });
     res.json({ ok: true, ...r });
@@ -798,7 +798,10 @@ app.post('/api/upload/process', upload.single('file'), asyncRoute(async (req, re
     try {
       extractedText = await parseDocumentBuffer(file.buffer, originalName, mime);
     } catch (err) {
-      extractedText = `[Document parsing note: ${err.message}]`;
+      return res.status(422).json({ error: `${originalName} 문서에서 텍스트를 추출하지 못했습니다. ${err.message}` });
+    }
+    if (typeof extractedText !== 'string' || !extractedText.trim()) {
+      return res.status(422).json({error: `${originalName} 문서에서 읽을 수 있는 본문을 찾지 못했습니다.`});
     }
     return res.json({
       id: crypto.randomUUID(),
@@ -806,14 +809,15 @@ app.post('/api/upload/process', upload.single('file'), asyncRoute(async (req, re
       name: originalName,
       mimeType: mime,
       size: file.size,
-      extractedText: String(extractedText).slice(0, 120_000),
+      extractedText,
+      extractedChars: extractedText.length,
       dataUrl: `data:${mime};base64,${file.buffer.toString('base64')}`,
     });
   }
 
   // 5. Text / Code files
   if (mime.startsWith('text/') || TEXT_EXTS.has(ext) || !file.buffer.subarray(0, 1024).includes(0)) {
-    const text = file.buffer.toString('utf8').slice(0, 120_000);
+    const text = file.buffer.toString('utf8');
     return res.json({
       id: crypto.randomUUID(),
       kind: 'code',
@@ -821,6 +825,7 @@ app.post('/api/upload/process', upload.single('file'), asyncRoute(async (req, re
       mimeType: mime || 'text/plain',
       size: file.size,
       extractedText: text,
+      extractedChars: text.length,
     });
   }
 

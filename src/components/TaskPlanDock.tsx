@@ -80,13 +80,17 @@ export const TaskPlanDock: React.FC<Props> = ({ plan, streaming, collapsed, onTo
   const cancelled = plan.steps.filter((s) => s.status === 'cancelled').length;
   const current = plan.steps.find((s) => s.status === 'in_progress') || null;
   const finished = planIsFinished(plan);
-  const progress = total > 0 ? ((done + skipped) / total) * 100 : 0;
+  const progress = total > 0 ? (done / total) * 100 : 0;
 
   // 상태 낱말은 '승인 대기'·'진행 중'처럼 띄어 쓴 두 낱말이 섞여 있어 GlassBadge(한 낱말) 대신 평범한 알약
   const state: { label: string; cls: string } = plan.readyForApproval
     ? { label: '승인 대기', cls: 'text-amber-300 bg-amber-500/12 border-amber-400/25' }
     : cancelled > 0
     ? { label: '중단됨', cls: 'text-rose-300 bg-rose-500/12 border-rose-400/25' }
+    : plan.provisionalFrom != null
+    ? { label: '임시 계획', cls: 'text-sky-300 bg-sky-400/10 border-sky-400/25' }
+    : total > 0 && skipped === total
+    ? { label: '전체 건너뜀', cls: 'text-slate-300 bg-white/5 border-white/10' }
     : finished
     ? { label: '완료', cls: 'text-emerald-300 bg-emerald-500/12 border-emerald-400/25' }
     : streaming
@@ -131,7 +135,7 @@ export const TaskPlanDock: React.FC<Props> = ({ plan, streaming, collapsed, onTo
             <span className="truncate text-[12.5px] font-semibold text-slate-100">{plan.title || '작업 계획'}</span>
           )}
           <span className="shrink-0 font-mono text-[10.5px] text-slate-400 tabular-nums">
-            {done}/{total}
+            {done}/{total}{skipped > 0 && <span className="ml-1">· 건너뜀 {skipped}</span>}
           </span>
           <span className={`shrink-0 px-1.5 py-px rounded-md border text-[10px] font-medium ${state.cls}`}>{state.label}</span>
         </button>

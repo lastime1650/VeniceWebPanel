@@ -146,6 +146,7 @@ import type {
   VeniceModel,
 } from '../types';
 import { BUILTIN_PROMPT_PRESETS, estimateTokens, frontierPromptForRequest, resolvePresetText } from '../data/promptPresets';
+import { ULTRA_TEMPERATURE } from '../../server/ultraPrompt.js';
 import { citationUrl, DiffBlock, MarkdownRenderer } from './MarkdownRenderer';
 import { ContextUsageRing, fmtTokens, type ContextRingLive } from './ContextUsageRing';
 import { cancelOpenPlanSteps, planHasUnfinished, planIsFinished } from './TaskPlanDock';
@@ -366,6 +367,11 @@ function uid() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+// Extracted documents are sent as text. Keep the preview locally, not in the JSON request.
+function requestAttachments(atts?: Attachment[]) {
+  return atts?.map(a => a.kind === 'document' && a.extractedText ? { ...a, dataUrl: undefined } : a);
+}
+
 // Attachments as stored in sessions.json: no raw base64 except small image previews
 function storedAttachments(atts?: Attachment[]): Attachment[] | undefined {
   return atts?.map((a) => ({
@@ -374,6 +380,7 @@ function storedAttachments(atts?: Attachment[]): Attachment[] | undefined {
     name: a.name,
     mimeType: a.mimeType,
     size: a.size,
+    extractedChars: a.extractedChars,
     dataUrl: a.kind === 'image' && (a.dataUrl?.length || 0) < 350_000 ? a.dataUrl : undefined,
   }));
 }
@@ -573,7 +580,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     return resolvePresetText(presetId, savedText, all.find((p) => p.id === presetId)?.prompt || '');
   });
   const [promptModalOpen, setPromptModalOpen] = useState(false);
-  const [temperature, setTemperature] = useState<number>(0.7);
+  const [temperature, setTemperature] = useState<number>(() =>
+    mode === 'chat' && activePromptId === 'ultra-quality' ? ULTRA_TEMPERATURE : 0.7);
   const [maxTokens, setMaxTokens] = useState<number>(0);
   const [showParams, setShowParams] = useState(false);
 
@@ -958,6 +966,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     const savedText = mode === 'agent' ? settings.agentSystemPrompt : settings.chatSystemPrompt;
     const all = [...BUILTIN_PROMPT_PRESETS, ...(settings.customPrompts || [])];
     setActivePromptId(nextPresetId);
+    if (lastModeRef.current !== mode) setTemperature(mode === 'chat' && nextPresetId === 'ultra-quality' ? ULTRA_TEMPERATURE : 0.7);
     setSystemPrompt(resolvePresetText(nextPresetId, savedText, all.find((p) => p.id === nextPresetId)?.prompt || ''));
 
     lastModeRef.current = mode;
@@ -987,7 +996,9 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         mode === 'agent'
           ? textModels.find((m) => m.id === 'gemini-4-neon') ||
             textModels.find((m) => m.model_spec?.capabilities?.supportsFunctionCalling)
-          : textModels.find((m) => m.id.includes('uncensored')) || textModels[0];
+          : textModels.find((m) => m.id === settings.defaultChatModel)
+            || textModels.find((m) => m.id === 'deepseek-v4-1-flash-1214-unrestricted')
+            || textModels.find((m) => m.id.includes('uncensored')) || textModels[0];
       if (preferred) setModelId(preferred.id);
     }
   }, [textModels, mode, modelId]);
@@ -2041,7 +2052,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     clearInput: boolean,
     effectivePlanMode: boolean,
     /** Regenerate / retry: the conversation is cut back to these messages before the new turn */
-    baseMessages?: ChatMessage[]
+    baseMessages?: ChatMessage[],
+    approving = false
   ) => {
     let target = activeSession;
     const before = baseMessages && activeSession ? activeSession : null;
@@ -2085,7 +2097,10 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       }
       const r = await api.runtimeEnqueue(target.id, {
         text,
-        attachments: activeAttachments.length ? activeAttachments : undefined,
+        ...(approving && target.plan?.readyForApproval ? {approvePlan:{
+          createdAt:target.plan.createdAt, updatedAt:target.plan.updatedAt
+        }} : {}),
+        attachments: activeAttachments.length ? requestAttachments(activeAttachments) : undefined,
         config: {
           model: modelId,
           systemPrompt: promptForRequest(effectivePlanMode),
@@ -2232,7 +2247,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       if (bgSendBusy.current) return;
       bgSendBusy.current = true;
       try {
-        await handleSendBackground(text, activeAttachments, Boolean(opts?.attachmentsOverride), overrideText === undefined, effectivePlanMode, opts?.baseMessages);
+        await handleSendBackground(text, activeAttachments, Boolean(opts?.attachmentsOverride), overrideText === undefined, effectivePlanMode, opts?.baseMessages, opts?.planModeOverride === false);
       } finally {
         bgSendBusy.current = false;
       }
@@ -2343,13 +2358,15 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       id: m.id,
       role: m.role,
       content: m.content,
-      attachments: idx === nextMessages.length - 1 ? m.attachments : undefined,
+      attachments: idx === nextMessages.length - 1 ? requestAttachments(m.attachments) : undefined,
       // What past assistant turns really executed (keeps the model from imitating tool-less claims)
       toolTrace: m.role === 'assistant' ? toolTraceOf(m.tools) : undefined,
       directives: m.directives,
     }));
 
     let latestContent = '';
+    let chatWarning: string | undefined;
+    let chatReconciled: boolean | undefined;
     let latestReasoning = '';
     let reasoningStartedAt: number | null = null;
     let latestThinkingMs: number | undefined = undefined;
@@ -2621,6 +2638,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
               : data.reason === 'plan' ? `Persistent · 남은 ${data.remaining}단계를 이어서 진행합니다.`
               : `${data.steps}회 호출 후 남은 작업을 이어서 진행합니다.`);
           } else if (event === 'done') {
+            chatWarning = data?.chatWarning;
+            chatReconciled = data?.chatReconciled;
             if (data?.aborted) runAborted = true;
             runVerified = !!data?.verified;
             if (typeof data?.outcome === 'string' && data.outcome) doneOutcome = data.outcome as RunOutcome;
@@ -2789,7 +2808,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       // How the turn ended (shared contract C1): the server's word, else what this page saw
       const finalOutcome: RunOutcome | undefined =
         doneOutcome ?? (runAborted ? 'stopped' : runError ? outcomeForError(runError.code) : undefined);
-      const resultFields: Pick<ChatMessage, 'outcome' | 'verified' | 'model' | 'error'> = {
+      const resultFields: Pick<ChatMessage, 'outcome' | 'verified' | 'model' | 'error' | 'chatWarning' | 'chatReconciled'> = {
+        chatWarning, chatReconciled,
         outcome: finalOutcome,
         verified: runVerified || undefined,
         model: turnModel || undefined,
@@ -4579,7 +4599,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         {/* 소수 눈금이라 슬라이더 자체 값 표시(반올림 정수) 대신 오른쪽 위에 실제 값 */}
         <div className="relative px-1 [&_label]:!text-slate-200">
           <RangeSlider
-            label="Temperature"
+            label={mode === 'chat' && activePromptId === 'ultra-quality'
+              ? `Temperature · Ultra 권장 ${ULTRA_TEMPERATURE}` : 'Temperature'}
             size="sm"
             theme="dark"
             showValue={false}
@@ -5433,7 +5454,9 @@ UUID: ${s.id}`}
                 className={`shrink-0 inline-flex items-center gap-1.5 text-xs font-medium ${
                   webSearch !== 'off' ? 'text-sky-300' : 'text-slate-400'
                 }`}
-                title="Venice 프라이빗 웹 검색"
+                title={mode === 'chat' && activePromptId === 'ultra-quality'
+                  ? 'Ultra는 검색 금지 요청을 우선하며, 제공 자료만으로 처리할 수 있는 작업은 검색을 생략합니다.'
+                  : 'Venice 프라이빗 웹 검색'}
               >
                 <Globe className="w-3.5 h-3.5" />
                 <span>Web</span>
@@ -6001,7 +6024,6 @@ UUID: ${s.id}`}
                   (planMode || activePlan.readyForApproval) && !planIsFinished(activePlan)
                     ? () => {
                         setPlanMode(false);
-                        setSessionPlan(activeSession.id, { ...activePlan, readyForApproval: false });
                         handleSend(
                           '제시한 구현 계획을 승인합니다. 1단계부터 순서대로 실행하고, update_plan으로 진행 상황을 갱신하면서 검증까지 완료해줘.',
                           { planModeOverride: false }
@@ -6135,6 +6157,7 @@ UUID: ${s.id}`}
                           <div className="text-[10px] text-slate-400 flex items-center gap-1">
                             <span>{att.kind === 'audio' && att.extractedText ? 'ASR 변환됨' : mediaItem.kind}</span>
                             {sizeText && <span>· {sizeText}</span>}
+                            {att.extractedChars != null && <span>· {att.extractedChars.toLocaleString()}자</span>}
                           </div>
                         </div>
                         <button
@@ -7257,7 +7280,13 @@ const MessageBubble = React.memo(function MessageBubble({
           </div>
         )}
 
-        {outcomeKey === 'truncated' && !isStreaming && (
+        {msg.chatReconciled && !isStreaming && (
+          <p className="m-0 text-xs text-slate-500">입력 표에서 조건에 맞는 행을 다시 집계해 모델의 결과를 보정했습니다.</p>
+        )}
+        {msg.chatWarning && !isStreaming && (
+          <p role="status" className="m-0 text-xs text-amber-600 dark:text-amber-200">{msg.chatWarning}</p>
+        )}
+        {outcomeKey === 'truncated' && !msg.chatWarning && !isStreaming && (
           <p className="m-0 text-[11.5px] text-amber-200/90">응답이 길이 한도에서 잘렸어요. ‘계속’이라고 보내면 이어서 씁니다.</p>
         )}
 

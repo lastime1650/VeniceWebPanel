@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import pathUtils from 'node:path';
 const keyOf=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 
 // Validate the advertised subset of JSON Schema. Callers run coerceArgs first,
@@ -132,36 +133,47 @@ export function resultFailed(meta = {}) {
 }
 
 // A transport success, a checklist and an assertion are different observations.
-export const assertionKey=(path,args)=>'assert:'+keyOf([path,args.check,args.expected]);
-export function trackChecks(failures,t) {
+const normalizedRoot=p=>p?fileKey(pathUtils.resolve(p)):'';
+export const assertionKey=(path,args,root='')=>'assert:'+keyOf([normalizedRoot(root),fileKey(pathUtils.normalize(path||'.')),args.check,args.check==='exists'||args.check==='absent'?null:args.expected]);
+export function trackChecks(failures,t,workspace='') {
   const m=t.meta||{}, a=t.args||{};
   if(m.protectedTarget)return;
   const path=m.path||a.path||'';
+  const root=normalizedRoot(m.workspace||a.workspace||workspace);
+  const scoped=k=>keyOf([root,k]);
   const bad=t.status==='error'||resultFailed(m);
   const set=(key,label)=>{
     if (bad) failures[key]=label;
     else if(t.status==='done'&&!m.noEvidence)delete failures[key];
   };
-  if(t.name==='assert_state')set(assertionKey(path,a),'assert_state '+path);
+  if(t.name==='assert_state'){
+    const check=['exists','absent','contains','not_contains','sha256','bytes'].includes(a.check) ? ' ('+a.check+')' : '';
+    set(assertionKey(path,a,root),'assert_state '+path+check);
+    // A successful content, digest or size assertion on this exact file
+    // also establishes existence after a previously failed preflight.
+    if(!bad && t.status==='done' && m.asserted && !m.noEvidence && path &&
+        ['contains','not_contains','sha256','bytes'].includes(a.check))
+      delete failures[assertionKey(path,{check:'exists'},root)];
+  }
   if(t.name==='code_inspect' && a.operation==='diagnostics')
-    set('syntax:'+path,'code_inspect '+path);
+    set('syntax:'+scoped(path),'code_inspect '+path);
   if(t.name==='run_tests'&&!m.invalidTestSelection){
     const targets=m.tests||a.tests||a.changed||[];
     if(!Array.isArray(targets))return;
-    for(const f of targets)set('test:'+f,'run_tests '+f);
+    for(const f of targets)set('test:'+scoped(f),'run_tests '+f);
   }
-  if(t.name==='run_powershell' && (m.exitCode!=null||m.timedOut||m.aborted))set('cmd:'+keyOf(a.command||''),m.timedOut?'PowerShell timeout':'PowerShell exit '+m.exitCode);
+  if(t.name==='run_powershell' && (m.exitCode!=null||m.timedOut||m.aborted))set('cmd:'+scoped(a.command||''),m.timedOut?'PowerShell timeout':'PowerShell exit '+m.exitCode);
   if(t.name==='project_inspect'&&a.operation==='diagnostics'){
     const rows=m.counts||(Array.isArray(a.configs)?a.configs:[a.config]).map(config=>({config,count:bad?1:0}));
     for(const row of rows){
-      const key='ts:'+keyOf([row.config||a.config||'default',path]);
+      const key='ts:'+scoped([row.config||a.config||'default',path]);
       if(row.count)failures[key]='TypeScript '+[row.config,path].filter(Boolean).join(' ');
       else if(t.status==='done'||m.counts)delete failures[key];
     }
   }
-  if(t.name==='project_inspect'&&a.operation==='architecture')set('ts:architecture:'+keyOf(a.rules||[]),'Architecture');
+  if(t.name==='project_inspect'&&a.operation==='architecture')set('ts:architecture:'+scoped(a.rules||[]),'Architecture');
   if(m.fileChanged||['write_file','edit_file','delete_file','apply_edits'].includes(t.name)){
-    for(const f of Array.isArray(a.edits)?a.edits.map(e=>e?.path):[path])set('file:'+f,'file '+f);
+    for(const f of Array.isArray(a.edits)?a.edits.map(e=>e?.path):[path])set('file:'+scoped(f),'file '+f);
   }
 }
 // ---------- Action requests and completion claims (no file noun required) ----------
@@ -220,7 +232,7 @@ const FILE_TOKEN=/(?<![\p{L}\p{N}_./\\:@-])(?:["'\x60]([^"'\x60\r\n]{1,240}\.\w{
 const KO_VALUE=/^(?:값[은는이가]\s*["'\x60]?([\p{L}\p{N}_-]+?)["'\x60]?(?:이?어야|여야)|(?:내용(?:을|은)?\s*)?(?:["'\x60]([^"'\x60]+)["'\x60]|([\p{L}\p{N}_-]+?))\s*(?:으로|로)\s*(?:수정|변경|바꿔|바꾸|교체|저장)(?!하[지였]|했|된|한))/u;
 const EN_VALUE=/^(?:must\s+contain|(?:the\s+)?contents?\s+to)\s+(?:["'\x60]([^"'\x60]+)["'\x60]|([\p{L}\p{N}_-]+)(?=[.!,;\s]|$))/iu;
 const EN_EDIT=/(?:^|\s)(edit|fix|update|modify|change|rewrite|replace|create|write|save|delete|remove|refactor|patch)\s+(?:(?:the|a)\s+)?(?:file\s+)?$/i;
-const FILE_JOIN=/^(?:,|와|과|및|and|,\s*and)$/i;
+const FILE_JOIN=/^(?:,|와|과|랑|이랑|하고|및|and|,\s*and)$/i;
 const KO_EDIT=/^(?:(?:모두|전부|각각)\s*)?(?:(?:내용|코드|오류|에러|버그|오탈자|오타|함수|설정|값|한\s*줄)(?:을|를|만)?\s*)?(수정|변경|바꿔|바꾸|고쳐|고치|추가|생성|만들어|저장|삭제|지워|제거|리팩터링|리팩토링|업데이트|구현|적어|써)(?=\s*(?:[.,!;]|$|해|하[고세라자도록]|줘|주세|줄래|부탁|진행|후\s))/u;
 const KO_WRITE=/^(?:["'\x60]([^"'\x60]+)["'\x60]|([\p{L}\p{N}_-]+?))\s*(?:을|를|만)\s*(?:저장|적어|써|작성|추가)/u;
 const EN_WRITE=/\b(?:write|save|append)\s+["'\x60]([^"'\x60]+)["'\x60]\s+(?:to|in|into)\s+$/i;
@@ -238,28 +250,125 @@ export function bareEditRequest(text) {
     /^(?:file\s*(?:파일)?(?:을|를|만|좀)?\s*(?:좀\s*)?(?:수정|변경|편집)(?:해\s*(?:줘|주세요|주십시오|줄래|줘요)?|하세요|부탁(?:해)?)?|(?:please\s+)?(?:edit|modify|change|update)\s+(?:the\s+)?file)[.!?？]*$/i.test(maskFilenames(t));
 }
 
-export function protectedFilePaths(text) {
+// Keep file extensions, decimals and quoted literals intact. A negated
+// instruction in a later sentence must not cancel an earlier edit.
+function sentences(text){
+  const lines=[];
+  let start=0;
   const s=String(text||'');
-  const paths=[];
-  for(const m of s.matchAll(FILE_TOKEN)){
-    const after=s.slice(m.index+m[0].length);
-    if(/^\s*(?:파일\s*)?(?:은|는|을|를|만)?\s*(?:(?:수정|변경|삭제|편집)(?:하지\s*(?:마|말)|\s*금지)|건드리지\s*(?:마|말))/u.test(after)||
-        /\b(?:do not|don't|never)\s+(?:edit|modify|change|delete|touch)\s+$/i.test(s.slice(0,m.index))){
-      const file=(m[1]||m[2]).replaceAll('\\','/');
-      if(!file.split('/').includes('..'))paths.push(file);
+  for(const m of s.matchAll(/"[^"\n]*"|\x60[^\x60\n]*\x60|'[^'\n]+'|\r?\n|[;；]|(?<=[.!?。])\s+/g)){
+    if(/^["'\x60]/.test(m[0]))continue;
+    lines.push(s.slice(start,m.index));
+    start=m.index+m[0].length;
+  }
+  lines.push(s.slice(start));
+  return lines;
+}
+const pathOf=m=>(m[1]||m[2]).replaceAll('\\','/').replace(/^\.\//,'');
+const fileKey=p=>process.platform==='win32'?p.toLowerCase():p;
+const usable=p=>!p.split('/').includes('..')&&!/^\d+\.\d+$/.test(p);
+const noChange=/^(?:파일\s*)?(?:은|는|을|를|만)?\s*(?:(?:수정|변경|삭제|편집|추가|저장)(?:하지\s*(?:마|말|않)|\s*금지)|건드리지\s*(?:마|말)|그대로\s*(?:유지|두|둬))/u;
+function stoppedTargets(text,includeCancelled){
+  const result=new Set();
+  for(const line of sentences(text)){
+    const names=[...line.matchAll(FILE_TOKEN)];
+    let keep=false;
+    for(let i=names.length-1;i>=0;i--){
+      const m=names[i], right=line.slice(m.index+m[0].length,names[i+1]?.index).trim();
+      const left=line.slice(0,m.index);
+      keep=noChange.test(right)|| (keep&&FILE_JOIN.test(right)) ||
+        /\b(?:do not|don't|never)\s+(?:edit|modify|change|delete|touch)\s+(?:[\w./-]+(?:,| and)\s+)*$/i.test(left) ||
+        (includeCancelled && (/^(?:은|는|을|를)?\s*(?:대신|말고|아니라|(?:수정|변경|작업|편집|삭제)?(?:은|는|을|를)?\s*취소)/u.test(right) ||
+          /\b(?:instead of|cancel (?:editing )?)\s+$/i.test(left)));
+      if(keep&&usable(pathOf(m)))result.add(pathOf(m));
     }
   }
-  return paths;
+  return [...result];
+}
+export const protectedFilePaths=text=>stoppedTargets(text,false);
+
+const testFile=/(?:^|[./_-])(?:test|spec)(?:[._-][^/]*)?$|(?:^|\/)tests?\/[^/]+$/i;
+const testAction=/(?:실행해|실행하|실행을|실행\s*[.!]?\s*$|\brun_tests\b|돌려|돌리|수행해|테스트해|\b(?:run|rerun|execute)\b)/i;
+// Compare explicit runner requests with the executed command. A package
+// script can have its own setup and is not equivalent to a direct file run.
+const runnerToken=/\b(?:(?:npm|pnpm|yarn|bun)(?:\.cmd)?\s+(?:run\s+)?test(?:\:[\w-]+)*|node\s+--test|(?:(?:npx|python\s+-m)\s+)?(?:pytest|vitest|jest|unittest)|cargo\s+test|go\s+test|dotnet\s+test)\b/i;
+export function testRunner(text,command=false){
+  const s=command?text.trim():maskFilenames(text);
+  const match=runnerToken.exec(s);
+  if(!match || (command && (match.index!==0 || !/^(?:\s|$)/.test(s.slice(match[0].length)))))return '';
+  return match[0].toLowerCase().replace(/\s+/g,' ').replace('.cmd ',' ').replace(' run test',' test')
+    .replace(/^(?:npx |python -m )/,'').replace(/^node --test$/,'node');
+}
+function testIntent(text) {
+  const s=maskFilenames(text);
+  if(NEGATED.test(s)||/(?:실행|돌리)(?:하지|지)\s*(?:마|말|않)|\bhow (?:to|do)\b/i.test(s))return false;
+  return /(?:테스트|시험)(?:도|를|까지|만|는|을)?\s*(?:다시\s*)?(?:실행해|실행하|돌려|돌리|수행해|해\s*줘|실행\s*$)|\b(?:run|rerun|execute)\s+(?:the\s+)?(?:(?:all|\d+|unit|integration|related|existing)\s+)*tests?\b/i.test(s) ||
+    (runnerToken.test(s)&&
+      (testAction.test(s)||/검증|확인|^\s*(?:npm test|pytest)\s*$/i.test(s))) ||
+    (testAction.test(s)&&[...text.matchAll(FILE_TOKEN)].some(m=>testFile.test(pathOf(m))));
+}
+export function requiresTestRun(text) {
+  return sentences(text).some(line=>line.split(/말고/).some(testIntent));
 }
 
-export function requiresTestRun(text) {
-  return maskFilenames(String(text||'')).split(/[\n.!?;]|말고/).some(s=>
-    !NEGATED.test(s) && !/(?:실행|돌리)(?:하지|지)\s*(?:마|말|않)|\bhow (?:to|do)\b/i.test(s) &&
-    /(?:테스트|시험)(?:도|를|까지|만|는|을)?\s*(?:다시\s*)?(?:실행해|돌려|수행해|실행\s*$)|\b(?:run|rerun|execute)\s+(?:the\s+)?(?:(?:all|\d+|unit|integration|related|existing)\s+)*tests?\b/i.test(s));
+// Derive positive and negative constraints from user turns in chronological
+// order; tool results and delegated session messages never authorize edits.
+export function taskScope(requests){
+  const protectedSet=new Map(),reads=new Map(),tests=new Map(),runners=new Map();
+  let only=false,needTests=false;
+  for(const text of requests){
+    const goals=explicitFileGoals(text);
+    const stopped=stoppedTargets(text,true);
+    for(const p of stopped){
+      protectedSet.set(fileKey(p),p);
+      reads.delete(fileKey(p)); tests.delete(fileKey(p));
+    }
+    for(const g of goals)if(!stopped.some(p=>fileKey(p)===fileKey(g.path)))protectedSet.delete(fileKey(g.path));
+    if(/다른\s*(?:파일|경로)(?:은|는|을|를)?\s*(?:건드리지|수정하지|변경하지|편집하지)|\bonly\s+(?:edit|modify|change|write)\b/i.test(text)||
+      [...text.matchAll(FILE_TOKEN)].some(m=>/^\s*(?:파일\s*)?(?:의\s*내용\s*)?만\s*(?:[\p{L}\p{N}_-]+\s*(?:으)?로\s*)?(?:변경|수정|저장|편집|삭제|바꿔|고쳐|작성)/u.test(text.slice(m.index+m[0].length))))only=true;
+    for(const line of sentences(text)){
+      if(/(?:테스트|시험)(?:는|은|를|을)?\s*(?:실행)?(?:하지\s*(?:마|말)|취소)|\b(?:skip|cancel) (?:the )?tests?\b/i.test(line)){needTests=false;tests.clear();runners.clear()}
+      const names=[...line.matchAll(FILE_TOKEN)].filter(m=>usable(pathOf(m)));
+      const clause=line.split(/말고/).at(-1);
+      if(testIntent(clause)){
+        needTests=true;
+        const runner=testRunner(clause);
+        if(runner&&!runners.has(runner))runners.set(runner,new Set());
+        for(const m of clause.matchAll(FILE_TOKEN)){
+          const p=pathOf(m);
+          if(!usable(p)||!testFile.test(p))continue;
+          tests.set(fileKey(p),p);
+          if(runner)runners.get(runner).add(p);
+        }
+      }
+      const compare=/(?:비교해|비교하|대조해|비교한|차이(?:점)?를?\s*(?:확인|분석|알려)|\bcompare\b|\bdiff\b)/i.test(line);
+      for(let i=0;i<names.length;i++){
+        const m=names[i], p=pathOf(m);
+        const right=line.slice(m.index+m[0].length,names[i+1]?.index).trim();
+        const direct=/^(?:파일\s*)?(?:을|를|만|의)?\s*(?:내용을?\s*)?(?:다시\s*)?(?:읽어|읽고|읽은|읽기)/.test(right) ||
+          /\bread\s+$/i.test(line.slice(0,m.index));
+        if((direct||compare) && !/(?:읽지\s*(?:마|말)|비교하지|대신|취소|말고)/.test(right) &&
+           !/^(?:how |설명|예시)/i.test(line.trim()))reads.set(fileKey(p),p);
+      }
+    }
+  }
+  return {protectedFiles:[...protectedSet.values()],only,requiredReads:[...reads.values()],requiredTests:[...tests.values()],
+    requiredRunners:[...runners].map(([runner,files])=>({runner,files:[...files]})),needTests};
+}
+export function reportedDeletions(text){
+  const files=[];
+  for(const s of sentences(text)){
+    if(!completionClaim(s)||!/(?:삭제|제거|지웠|deleted|removed)/i.test(s))continue;
+    for(const m of s.matchAll(FILE_TOKEN)){
+      if(/^\s*(?:파일\s*)?(?:도|을|를|은|는)?\s*(?:삭제(?:했|하였|되었|됐|\s*완료)|지웠)/.test(s.slice(m.index+m[0].length))||
+         /\bdeleted\s+$/i.test(s.slice(0,m.index)))files.push(pathOf(m));
+    }
+  }
+  return files;
 }
 
 function fileGoalsInLine(line){
-  const names=[...line.matchAll(FILE_TOKEN)];
+  const names=[...line.matchAll(FILE_TOKEN)].filter(m=>usable(pathOf(m)));
   const verbs=[];
   let start=0;
   for(const m of names){
@@ -274,10 +383,12 @@ function fileGoalsInLine(line){
     const path=(m[1]||m[2]).replaceAll('\\','/').replace(/^\.\//,'');
     const left=line.slice(i?names[i-1].index+names[i-1][0].length:0,m.index);
     const right=line.slice(m.index+m[0].length,names[i+1]?.index).trim();
-    const rest=right.replace(/^(?:파일\s*)?(?:의|을|를|만|은|는|에서|에)?\s*/u,'');
+    const rest=right.replace(/^(?:파일\s*)?(?:의|을|를|만|은|는|에서|에)?\s*(?:(?:모두|전부|각각|둘\s*다)\s*)?/u,'').replace(/^내용만\s*/,'내용을 ')
+      .replace(/^(?:읽고|읽은\s*뒤|확인한\s*뒤)\s*/,'');
     const replace=/^(?:안의\s+)?(?:["'\x60][^"'\x60]+["'\x60]|[\p{L}\p{N}_-]+)(?:을|를)\s*(.+)$/u.exec(rest);
-    const value=KO_VALUE.exec(rest)||EN_VALUE.exec(rest)||EN_WRITE.exec(left)||KO_WRITE.exec(rest)||(replace&&KO_VALUE.exec(replace[1]));
-    const verb=KO_EDIT.exec(rest)?.[1]||verbs[i]||/\b(fix|patch)\s+(?:the\s+)?(?:[\w-]+\s+){1,4}in\s+$/i.exec(left)?.[1];
+    const value=/^[\p{L}\p{N}_ -]{1,50}(?:인|값은)\s+([\p{L}\p{N}_-]+?)(?:으)?로\s*(?:수정|변경)/u.exec(rest)
+      ||/^["'\x60]?([\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*?)["'\x60]?\s*(?:라고|이라고|을|를)\s*(?:적어|써|저장)/u.exec(rest)||/^(?:값(?:을|은)?\s*)?(-?\d+\.\d+)\s*(?:으로|로)\s*(?:수정|변경|바꿔)/u.exec(rest)||KO_VALUE.exec(rest)||EN_VALUE.exec(rest)||EN_WRITE.exec(left)||KO_WRITE.exec(rest)||(replace&&KO_VALUE.exec(replace[1]));
+    const verb=/^(?:그|해당|선택한)\s*\S+(?:으로|로)\s*(?:수정|변경)/.exec(rest)?.[0]||/^(?:수정|변경|저장|편집)한\s*(?:뒤|후|다음)/.exec(rest)?.[0]||KO_EDIT.exec(rest)?.[1]||verbs[i]||/\b(fix|patch)\s+(?:the\s+)?(?:[\w-]+\s+){1,4}in\s+$/i.exec(left)?.[1];
     const next=FILE_JOIN.test(right)?following:null;
     following=null;
     if(path.split('/').includes('..')||path.includes('://')||GOAL_NEGATION.test(right)||
@@ -327,17 +438,19 @@ function correctionOf(line,marked){
 export function explicitFileGoals(goal,inputs=[]){
   const active=new Map();
   for(const text of [goal,...inputs.filter(i=>!i.origin||i.origin==='user').map(i=>i.text)]){
-    for(const raw of String(text||'').split(/\r?\n/)){
+    for(const raw of sentences(text)){
+      for(const p of stoppedTargets(raw,true))active.delete(fileKey(p));
       let line=raw.trim();
       const marked=CORRECTION_MARK.test(line);
       if(marked)line=line.replace(CORRECTION_MARK,'');
       const fix=correctionOf(line,marked);
       // "note.txt 내용을 purple 말고 green으로 변경": read the line without the rejected value.
       const stated=fix?.match?line.replace(fix.match,fix.raw):line;
-      const found=fileGoalsInLine(stated);
+      const removed=new Set(stoppedTargets(raw,true).map(fileKey));
+      const found=fileGoalsInLine(stated).filter(g=>!removed.has(fileKey(g.path)));
       if(found.length){
         for(const proof of found){
-          const key=process.platform==='win32'?proof.path.toLowerCase():proof.path;
+          const key=fileKey(proof.path);
           if(proof.check!=='changed'||!active.has(key))active.set(key,proof);
         }
         continue;
