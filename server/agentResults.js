@@ -127,7 +127,7 @@ export function parseToolArguments(raw) {
 }
 
 export function resultFailed(meta = {}) {
-  return !!(meta.diagnostics>0 || meta.searchFailed || meta.timedOut || meta.aborted || meta.refused || meta.planRejected || meta.testPassed === false ||
+  return !!(meta.diagnostics>0 || meta.searchFailed || meta.timedOut || meta.aborted || meta.refused || meta.investigationRequired || meta.planRejected || meta.testPassed === false ||
     meta.hooksPassed === false || meta.asserted === false || meta.fileVerified === false || meta.subagentFailed > 0 ||
     (meta.exitCode != null && meta.exitCode !== 0));
 }
@@ -135,9 +135,55 @@ export function resultFailed(meta = {}) {
 // A transport success, a checklist and an assertion are different observations.
 const normalizedRoot=p=>p?fileKey(pathUtils.resolve(p)):'';
 export const assertionKey=(path,args,root='')=>'assert:'+keyOf([normalizedRoot(root),fileKey(pathUtils.normalize(path||'.')),args.check,args.check==='exists'||args.check==='absent'?null:args.expected]);
-export function trackChecks(failures,t,workspace='') {
+// Reconcile independent validation commands without changing the
+// execution of a script. Unknown syntax, dependencies, paths with quoting,
+// side effects and mixed launch/check commands require the original result.
+// Persist only digests. Printed markers are never accepted as receipts.
+function checkParts(command) {
+  if(typeof command!=='string'||command.length>4096)return;
+  const parts=command.trim().split(/\s*(?:;|\r?\n)\s*/);
+  const check=/^(?:node\s+--(?:check|test)|(?:py(?:\s+-3)?|python3?)\s+-m\s+(?:py_compile|pytest)|pytest)(?:[ \t]+[\w.][\w./\\-]*)+$/;
+  if(parts.length>12||!parts.every(s=>check.test(s)))return;
+  if(new Set(parts).size!==parts.length)return;
+  return parts;
+}
+
+function trackShellChecks(work,failures,t,scoped,bad) {
+  if(!work)return;
   const m=t.meta||{}, a=t.args||{};
-  if(m.protectedTarget)return;
+  const actual=t.name==='run_powershell'&&(m.exitCode!=null||m.timedOut||m.aborted);
+  const parts=actual&&checkParts(a.command);
+  const single=parts?.length===1?scoped(parts[0]):null;
+  const groups=work.pendingCommandChecks;
+  if(groups)for(const [key,group] of Object.entries(groups)){
+    if(!failures[key]){delete groups[key];continue}
+    if(m.fileChanged||m.trackedChanges?.length||m.timedOut||m.aborted||
+       (actual&&!group.parts.includes(single))||['write_file','edit_file','apply_edits','delete_file','bg_start','run_tests'].includes(t.name)){
+      group.passed=[];
+      continue;
+    }
+    if(!single||!group.parts.includes(single))continue;
+    group.passed=group.passed.filter(id=>id!==single);
+    if(!bad&&t.status==='done'&&!m.noEvidence&&m.exitCode===0)group.passed.push(single);
+    if(group.parts.every(id=>group.passed.includes(id))){
+      delete failures[key];
+      delete groups[key];
+    }
+  }
+  if(parts?.length>1&&bad&&!m.timedOut&&!m.aborted&&!m.fileChanged&&!m.trackedChanges?.length&&m.exitCode>0){
+    const key='cmd:'+scoped(a.command);
+    // Bound auxiliary data for long runs. Older failures still require
+    // an exact rerun if their split receipts have been evicted.
+    const pending=work.pendingCommandChecks||={};
+    pending[key]={parts:parts.map(scoped),passed:[]};
+    const keys=Object.keys(pending);
+    if(keys.length>64)delete pending[keys[0]];
+  }
+}
+
+export function trackChecks(failures,t,workspace='',work) {
+  const m=t.meta||{}, a=t.args||{};
+  if(m.notExecuted||m.protectedTarget||m.investigationRequired)return;
   const path=m.path||a.path||'';
   const root=normalizedRoot(m.workspace||a.workspace||workspace);
   const scoped=k=>keyOf([root,k]);
@@ -163,6 +209,7 @@ export function trackChecks(failures,t,workspace='') {
     for(const f of targets)set('test:'+scoped(f),'run_tests '+f);
   }
   if(t.name==='run_powershell' && (m.exitCode!=null||m.timedOut||m.aborted))set('cmd:'+scoped(a.command||''),m.timedOut?'PowerShell timeout':'PowerShell exit '+m.exitCode);
+  trackShellChecks(work,failures,t,scoped,bad);
   if(t.name==='project_inspect'&&a.operation==='diagnostics'){
     const rows=m.counts||(Array.isArray(a.configs)?a.configs:[a.config]).map(config=>({config,count:bad?1:0}));
     for(const row of rows){
@@ -267,7 +314,7 @@ function sentences(text){
 const pathOf=m=>(m[1]||m[2]).replaceAll('\\','/').replace(/^\.\//,'');
 const fileKey=p=>process.platform==='win32'?p.toLowerCase():p;
 const usable=p=>!p.split('/').includes('..')&&!/^\d+\.\d+$/.test(p);
-const noChange=/^(?:파일\s*)?(?:은|는|을|를|만)?\s*(?:(?:수정|변경|삭제|편집|추가|저장)(?:하지\s*(?:마|말|않)|\s*금지)|건드리지\s*(?:마|말)|그대로\s*(?:유지|두|둬))/u;
+const noChange=/^(?:파일\s*)?(?:은|는|을|를|만)?\s*(?:절대\s*)?(?:(?:수정|변경|삭제|편집|추가|저장)(?:하지\s*(?:마|말|않)|\s*금지)|(?:건드리|손대)지\s*(?:마|말)|그대로\s*(?:유지|두|둬))/u;
 function stoppedTargets(text,includeCancelled){
   const result=new Set();
   for(const line of sentences(text)){
@@ -342,13 +389,21 @@ export function taskScope(requests){
         }
       }
       const compare=/(?:비교해|비교하|대조해|비교한|차이(?:점)?를?\s*(?:확인|분석|알려)|\bcompare\b|\bdiff\b)/i.test(line);
-      for(let i=0;i<names.length;i++){
+      const related=new Set();
+      const compareAt=compare?line.search(/비교|대조|차이/):-1;
+      for(let i=names.length-1;i>=0;i--){
         const m=names[i], p=pathOf(m);
         const right=line.slice(m.index+m[0].length,names[i+1]?.index).trim();
         const direct=/^(?:파일\s*)?(?:을|를|만|의)?\s*(?:내용을?\s*)?(?:다시\s*)?(?:읽어|읽고|읽은|읽기)/.test(right) ||
           /\bread\s+$/i.test(line.slice(0,m.index));
-        if((direct||compare) && !/(?:읽지\s*(?:마|말)|비교하지|대신|취소|말고)/.test(right) &&
-           !/^(?:how |설명|예시)/i.test(line.trim()))reads.set(fileKey(p),p);
+        const source= /^(?:파일\s*)?(?:의\s*)?(?:내용|값|데이터)(?:을|를)?\s*(?:이어|합쳐|하이픈|붙여|결합|참고|기반|바탕)/.test(right);
+        const pair=compare&&(compareAt<0||m.index<compareAt);
+        if((direct||source||pair||related.has(i+1)&&FILE_JOIN.test(right)) && !/(?:읽지\s*(?:마|말)|비교하지|대신|취소|말고)/.test(right) &&
+           !/^(?:how |설명|예시)/i.test(line.trim()))related.add(i);
+      }
+      for(const i of [...related].reverse()){
+        const p=pathOf(names[i]);
+        reads.set(fileKey(p),p);
       }
     }
   }
@@ -412,8 +467,8 @@ const WORD_EN=WORD+'(?![\\p{L}\\p{N}_-])';
 const PAIRS=[
   [new RegExp(WORD+'\\s*(?:말고|아니고|대신(?:에)?|(?:이|가)?\\s*아니라)\\s*,?\\s*'+GREEDY,'iu'),1,2],
   [new RegExp('\\bnot\\s+'+WORD_EN+'\\s*,?\\s*but\\s+'+GREEDY,'iu'),1,2],
-  [new RegExp('\\binstead\\s+of\\s+'+WORD_EN+'\\s*,?\\s*(?:use\\s+|make\\s+it\\s+)?'+GREEDY,'iu'),1,2],
   [new RegExp(WORD_EN+'\\s+instead\\s+of\\s+'+GREEDY,'iu'),2,1],
+  [new RegExp('\\binstead\\s+of\\s+'+WORD_EN+'\\s*,?\\s*(?:use\\s+|make\\s+it\\s+)?'+GREEDY,'iu'),1,2],
   [new RegExp(WORD_EN+'\\s*,\\s*not\\s+'+GREEDY,'iu'),2,1],
 ];
 // "green으로" -> "green". A Hangul word ("고양이") is never cut: only a particle

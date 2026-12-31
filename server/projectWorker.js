@@ -1,5 +1,6 @@
 import ts from 'typescript';
 import fs from 'node:fs';
+import {createRequire,isBuiltin} from 'node:module';
 import path from 'node:path';
 import {buildIndex,sourceRE,defaults,architecture} from './projectIndex.js';
 import {workerData,parentPort} from 'node:worker_threads';
@@ -48,6 +49,48 @@ const host={
     return ts.sys.readDirectory(dir,ext,[...ignore,...(exclude||[])],include,depth).filter(allowed);
   }
 };
+// Infer an environment per unconfigured JS entry. A Node test next to a
+// browser file must not introduce Node globals into the browser's diagnostics.
+function nodeEnvironment(source){
+  if(!/\.[cm]?jsx?$/i.test(source))return;
+  const text=host.readFile(source);
+  if(!text||!ts.preProcessFile(text,true,true).importedFiles.some(x=>isBuiltin(x.fileName)))return;
+  for(let dir=path.dirname(source);inside(root,dir);dir=path.dirname(dir)){
+    const types=path.join(dir,'node_modules','@types');
+    if(host.fileExists(path.join(types,'node','package.json'))||host.fileExists(path.join(types,'node','index.d.ts')))return types;
+    if(canon(dir)===canon(root))break;
+  }
+  return 'bundled';
+}
+function nodeHost(environment,options,base){
+  if(!environment)return host;
+  options.types=['node'];
+  if(environment!=='bundled'){
+    options.typeRoots=[environment];
+    base.nodeTypes??='workspace';
+    return host;
+  }
+  // These are installed with the harness, not supplied by tool arguments.
+  // Only this compiler host sees their manifests and declaration files.
+  const require=createRequire(import.meta.url);
+  const manifest=require.resolve('@types/node/package.json');
+  const declarations=path.dirname(manifest);
+  const undici=path.dirname(createRequire(manifest).resolve('undici-types/package.json'));
+  const roots=[declarations,undici];
+  options.typeRoots=[path.dirname(declarations)];
+  options.paths={'undici-types':[path.join(undici,'index.d.ts')]};
+  base.nodeTypes='bundled @types/node '+JSON.parse(ts.sys.readFile(manifest)).version;
+  const trusted=memoize(f=>{
+    try{
+      return roots.some(d=>inside(d,f)&&inside(d,fs.realpathSync.native(f)));
+    }catch{return false}
+  });
+  const declared=f=>/(?:\.d\.[cm]?ts|[/\\]package\.json)$/i.test(f)&&trusted(f);
+  return {...host,
+    directoryExists:d=>(canon(d)===canon(options.typeRoots[0])||trusted(d))?ts.sys.directoryExists(d):host.directoryExists(d),
+    fileExists:f=>declared(f)?ts.sys.fileExists(f):host.fileExists(f),
+    readFile:f=>declared(f)?ts.sys.readFile(f):host.readFile(f)};
+}
 function analyze(){
   const op=args.operation,target=args.path?file(args.path):undefined;
   let config=args.config?file(args.config):undefined;
@@ -109,22 +152,50 @@ function analyze(){
   if(files.length>12000)throw Error('Over 12,000 project files. Select a narrower config.');
   if(!files.length&&!errors.length)throw Error('No source files in this project.');
   base.sourceFiles=files.length;
-  const service=ts.createLanguageService({...host,getCompilationSettings:()=>opts,getScriptFileNames:()=>files,
+  const language=(entries,options,compilerHost)=>ts.createLanguageService({...compilerHost,
+    getCompilationSettings:()=>options,getScriptFileNames:()=>entries,
     getCurrentDirectory:()=>root,getDefaultLibFileName:o=>ts.getDefaultLibFilePath(o),getScriptVersion:()=>'1',
-    getScriptSnapshot:f=>{const text=host.readFile(f);return text==null?undefined:ts.ScriptSnapshot.fromString(text)}});
+    getScriptSnapshot:f=>{const text=compilerHost.readFile(f);return text==null?undefined:ts.ScriptSnapshot.fromString(text)}});
+  const pos=(source,offset)=>{
+    const p=source.getLineAndCharacterOfPosition(offset);
+    return {path:rel(source.fileName),line:p.line+1,column:p.character+1};
+  };
+  if(op==='diagnostics'){
+    // Configured compilers (even types: []) are authoritative. For mixed
+    // loose sources, diagnose each entry once in its owning environment.
+    const groups=new Map();
+    if(config||!files.length)groups.set(undefined,files);
+    else for(const f of files){
+      const env=nodeEnvironment(f);
+      if(!groups.has(env))groups.set(env,[]);
+      groups.get(env).push(f);
+    }
+    const item=d=>({...(d.file?pos(d.file,d.start||0):{}),code:d.code,
+      message:ts.flattenDiagnosticMessageText(d.messageText,' ').slice(0,1000)});
+    const items=errors.map(item);
+    for(const [environment,entries] of groups){
+      const options={...opts},compilerHost=nodeHost(environment,options,base);
+      const service=language(entries,options,compilerHost);
+      try{
+        const program=service.getProgram();
+        const add=list=>{for(const d of list)items.push(item(d))};
+        add(program.getOptionsDiagnostics());
+        add(program.getGlobalDiagnostics());
+        const check=entry=>{
+          const source=entry?program.getSourceFile(entry):undefined;
+          if(entry&&!source)throw Error('Unsupported source file.');
+          add(program.getSyntacticDiagnostics(source));
+          add(program.getSemanticDiagnostics(source));
+        };
+        if(groups.size===1)check(target);
+        else for(const entry of entries)check(entry);
+      }finally{service.dispose()}
+    }
+    return {...base,items};
+  }
+  const service=language(files,opts,host);
   try{
     const program=service.getProgram();
-    const pos=(source,offset)=>{
-      const p=source.getLineAndCharacterOfPosition(offset);
-      return {path:rel(source.fileName),line:p.line+1,column:p.character+1};
-    };
-    if(op==='diagnostics'){
-      const source=target?program.getSourceFile(target):undefined;
-      if(target&&!source)throw Error('Unsupported source file.');
-      const diagnostics=[...errors,...program.getOptionsDiagnostics(),...program.getGlobalDiagnostics(),...program.getSyntacticDiagnostics(source),...program.getSemanticDiagnostics(source)];
-      return {...base,items:diagnostics.map(d=>({...(d.file?pos(d.file,d.start||0):{}),code:d.code,
-        message:ts.flattenDiagnosticMessageText(d.messageText,' ').slice(0,1000)}))};
-    }
     if(!target||!args.name)throw Error('Select path and symbol name.');
     const src=program.getSourceFile(target);
     if(!src)throw Error('Unsupported source file.');

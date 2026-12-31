@@ -17,8 +17,9 @@ const workspacePath = path.join(tmp, 'work');
 const srcUrl = pathToFileURL(path.join(repo, 'server', 'agent.js')).href;
 const tmpUrl = pathToFileURL(tmp + path.sep).href;
 const mockBase = 'https://offline.invalid';
-let serial=0, calls, replies, reviewCount, lastAudit, choices=[];
-const reviewLimits=[];
+let serial=0, calls, replies, reviewCount, lastAudit, lastAgentPrompt, choices=[], offered=[];
+let steeringProbe;
+const reviewLimits=[],preflights=[];
 await test('VeniceWeb agent harness', async t => {
   t.after(() => {
     process.chdir(cwd);
@@ -55,12 +56,36 @@ await test('VeniceWeb agent harness', async t => {
     if (String(url) !== mockBase + '/chat/completions') throw Error('Unexpected URL blocked');
     calls++;
     const body=JSON.parse(init.body);
+    if(steeringProbe){
+      const response=steeringProbe(body,init.signal,calls);
+      if(response)return response;
+    }
+    if(body.tools?.length)lastAgentPrompt=body.messages[0]?.content;
+    offered.push(body.tools?.map(t=>t.function.name)||[]);
     choices.push(body.tool_choice?.function?.name || body.tool_choice || null);
     if (body.messages[0]?.content?.includes('Independent goal evaluation')) lastAudit=JSON.parse(body.messages[1].content);
+    if(body.messages[0]?.content?.includes('Independent investigation review')){
+      const review=replies.shift();
+      const data=JSON.parse(body.messages[1].content);
+      preflights.push(data);
+      assert(data.findings?.cause && Array.isArray(data.sources));
+      assert.equal(body.tools,undefined);
+      if(!['INV_OK','INV_GAP'].includes(review))throw Error('Unexpected preflight '+JSON.stringify(review));
+      const a=review==='INV_OK'?{pass:true,gap:''}:{pass:false,gap:'Inspect the affected caller before editing.'};
+      const chunk={choices:[{delta:{content:JSON.stringify(a)},finish_reason:'stop'}]};
+      return new Response('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+    }
     const reply = replies.shift();
     if (reply == null) throw Error('Mock responses exhausted');
     if (reply === 'CUT') {
       return new Response('data: {"choices":[{"delta":{"content":"partial"}}]}\n\n');
+    }
+    if(reply==='INV_FINAL'){
+      assert.ok(body.messages[0].content.includes('Independent goal evaluation'));
+      reviewCount++;
+      const evidence=lastAudit.observations.filter(o=>o.good&&['write_file','code_inspect'].includes(o.tool)).map(o=>o.id);
+      const chunk={choices:[{delta:{content:JSON.stringify({pass:true,evidence,gaps:[]})},finish_reason:'stop'}]};
+      return new Response('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
     }
     if (reply === 'REVIEW_PASS' || reply === 'REVIEW_BOTH' || reply === 'REVIEW_LIMIT') {
       const payload = JSON.parse(init.body);
@@ -105,11 +130,17 @@ await test('VeniceWeb agent harness', async t => {
   const task = '에이전트 채팅 패널을 평가해줘';
   const previous = { currentPlan: { goal: 'a.txt 수정', steps: [{ title: '확인', status: 'in_progress' }] } };
   const persistent = { persistentMode: true };
+  await t.test('작업 중 메시지 전달',async suite=>{
+    const { testSteering } = await import('./agent-steering.mjs');
+    await testSteering(suite,{local,workspacePath,runChatOrAgentStream,openJob,explicitFileGoals,
+      setup(sequence,probe){calls=reviewCount=0;replies=sequence;steeringProbe=probe;}});
+    steeringProbe=undefined;
+  });
   function trial(label, text, sequence, expected, match, { onEvent, ...options } = {}, undo = '') {
     return t.test(label, async () => {
       calls = reviewCount = 0;
       replies = structuredClone(sequence);
-      choices=[];
+      choices=[];offered=[];
       const events = [];
       const sessionId = 'test' + (++serial);
       for (const f of ['a','b']) fs.writeFileSync(filename(f), 'old');
@@ -127,7 +158,7 @@ await test('VeniceWeb agent harness', async t => {
         label, prompt: text, expected, outcome: done.outcome, verified: !!done.verified,
         unverified: !!done.unverified, note: done.note, calls, reviewCount, a: read('a'), b: read('b'),
         plan: done.plan, text: done.text,
-        choices, plans:events.filter(([event])=>event==='plan_update').map(([,d])=>d),
+        choices, offered, plans:events.filter(([event])=>event==='plan_update').map(([,d])=>d),
         planTouched: done.planTouched, checkpoint: !!done.checkpointId,
         tools: events.filter(([k]) => k === 'tool_result').map(([,v]) => v.name + '/' + v.status),
         retries: events.filter(([k]) => k === 'provider_retry').length
@@ -194,12 +225,44 @@ await test('VeniceWeb agent harness', async t => {
   const valuePrompt = 'a.txt 파일의 내용을 value로 수정해줘.';
   await trial('명시적 검사 실패',valuePrompt,[write('a'),check,finish,claim,claim],'검증 보류',
     x => x.outcome === 'unverified' && x.tools.includes('assert_state/error'));
-  await trial('수정 후 재검사',valuePrompt,[write('a'),check,write('a','value'),check,finish,claim],'검사 통과 후 완료',
+  await trial('수정 후 재검사',valuePrompt,[write('a'),check,[['read_file',{path:'a.txt'}]],write('a','value'),check,finish,claim],'검사 통과 후 완료',
     x => x.outcome === 'completed' && x.a === 'value' && x.tools.includes('assert_state/done'));
   await trial('검사 후 결과 변경',valuePrompt,[write('a','value'),check,write('a','old'),finish,claim,claim],
     '최종 상태 기준으로 검증 보류',x => x.a === 'old' && x.outcome === 'unverified');
   await trial('Persistent 정상 검수',prompt,[...normal,'REVIEW_PASS'],'검증됨',
     x => x.a === 'new' && x.verified && x.reviewCount === 1,persistent);
+  for (const review of [false, true]) {
+    const job = openJob({});
+    job.data.state.recovery = { review, attempt: 1, delayMs: 0, evidence: ['확인 필요'] };
+    const requests = [];
+    const maxTokens = review ? 512 : undefined;
+    steeringProbe = body => { requests.push(body); };
+    try {
+      await trial('Persistent · ' + (review ? '검수 보완' : '진전 정체') + ' 진단에서만 출력 한도 제외',
+        prompt, [JSON.stringify({cause:'누락',alternative:'대상 확인',check:'파일 내용 확인'}),...normal,'REVIEW_PASS'],
+        '무도구 진단 후 기존 응답 한도와 독립 검수 유지', x => {
+          const [diagnostic, action] = requests;
+          return x.verified && x.a === 'new' && x.reviewCount === 1 &&
+            diagnostic.messages.at(-1).content.includes('Persistent recovery — diagnostic only') &&
+            !diagnostic.tools && !('max_completion_tokens' in diagnostic) && !('max_tokens' in diagnostic) &&
+            action.tools?.length && action.max_completion_tokens === maxTokens &&
+            reviewLimits.at(-1) === 16384;
+        }, {...persistent, persistentJob:job, maxTokens});
+    } finally {
+      steeringProbe = undefined;
+    }
+  }
+  for(const invalid of [[],[997]]) {
+    const approvals=[];
+    await trial('독립 검수 통과 응답의 잘못된 인용만 재시도 '+JSON.stringify(invalid),prompt,
+      [...normal,JSON.stringify({pass:true,evidence:invalid,gaps:[],issue:'none'}),'REVIEW_PASS'],
+      '기존 답변을 검수만 다시 하고 계획·작업·조회는 반복하지 않음',
+      x=>x.verified && x.a==='new' && x.calls===5 && x.reviewCount===1 &&
+        x.tools.join()==='write_file/done,update_plan/done' && x.plan.steps.length===2 &&
+        lastAudit.citationCorrection && lastAudit.proposedAnswer===claim &&
+        lastAudit.reviewedThrough===0 && approvals.join()==='true',
+      {...persistent,onEvent:(e,d)=>{if(e==='persistent_review')approvals.push(d.pass)}});
+  }
   await trial('Persistent 검수 오판 가정',prompt,[write('b'),finish,claim,'REVIEW_PASS'],
     '검수자가 잘못 승인해도 다른 파일만 바꾼 결과에 검증 배지 금지',
     x => x.a === 'old' && x.b === 'new' && !x.verified && x.outcome === 'unverified' && x.reviewCount === 1,persistent);
@@ -359,6 +422,24 @@ await test('VeniceWeb agent harness', async t => {
     ]}},2,false);
     assert.equal(state.testsPassed,false);
     assert.match(Object.values(state.unresolved).join(' '),/impl\.test\.mjs/);
+  });
+  await t.test('새 오류 보고 이후에는 요청한 각 테스트를 다시 통과해야 함 · 저장 후 복원 포함',async()=>{
+    const {invalidateReportedTests,checkEvidence}=await local('agentWorkRecord');
+    const requiredTests=['impl.test.mjs','second.test.mjs'];
+    let state={workspace:workspacePath,needTests:true,requiredTests};
+    recordWork(state,testRun(requiredTests),1,true);
+    assert.equal(missingTestRecord(state),false);
+    invalidateReportedTests(state);
+    state=JSON.parse(JSON.stringify(state));
+    checkEvidence(state);
+    assert.ok(state.unresolved['required:tests']);
+    recordWork(state,direct,2,true);
+    recordWork(state,testRun(['other.test.mjs']),3,true);
+    assert.equal(missingTestRecord(state),true);
+    recordWork(state,testRun(['second.test.mjs']),4,true);
+    checkEvidence(state);
+    assert.equal(missingTestRecord(state),false);
+    assert.equal(state.unresolved['required:tests'],undefined);
   });
   await t.test('복원한 이전 형식의 통과 플래그는 최신 버전의 검사 증거가 아님',()=>{
     const state={workspace:workspacePath,testsPassed:true,unresolved:{}};
@@ -534,6 +615,519 @@ await test('VeniceWeb agent harness', async t => {
     for(const q of ['파일 목록을 조사하고 결과를 정리해줘','Please inspect the files, then build and verify the report.','다음 순서대로 해줘.\n1. 표 만들기\n2. 파일 비교'])
       assert.equal(initial(q),true,q);
   });
+  const heldPlan={title:'이전 단계',goal:'앞서 처리한 일',steps:Array.from({length:6},(_,i)=>({
+    id:String(i+1),title:'이전 작업 '+i,status:i===5?'in_progress':'done',
+  }))};
+  const freshSteps=Array.from({length:5},(_,i)=>({id:String(i+1),title:'새 작업 '+i,status:i?'pending':'in_progress'}));
+  await t.test('검증 보류 후 1~5 ID를 전부 재사용해도 새 단계는 완료 처리되지 않음',()=>{
+    const updated=applyPlanUpdate(heldPlan,{steps:freshSteps}).plan;
+    assert.equal(updated.steps.filter(s=>s.status==='done').length,5);
+    assert.deepEqual(updated.steps.slice(5).map(s=>[s.title,s.status]),freshSteps.map(s=>[s.title,s.status]));
+    assert.equal(new Set(updated.steps.map(s=>s.id)).size,10);
+    const again=applyPlanUpdate(updated,{steps:freshSteps}).plan;
+    assert.deepEqual(again.steps,updated.steps);
+    const separate=applyPlanUpdate(heldPlan,{steps:freshSteps},{newTurn:true}).plan;
+    assert.deepEqual(separate.steps,freshSteps);
+    const same=applyPlanUpdate(heldPlan,{steps:heldPlan.steps},{newTurn:true}).plan;
+    assert.deepEqual(same.steps,heldPlan.steps);
+  });
+  await t.test('계획 삭제와 새 단계가 함께 오면 삭제만 성공하지 않고 새 목록을 그대로 검증',()=>{
+    const args={clear:true,steps:freshSteps};
+    const revised=applyPlanUpdate(heldPlan,args,{newTurn:true});
+    assert.deepEqual(revised.plan.steps,freshSteps);
+    assert.equal(args.clear,true);
+    assert.equal(applyPlanUpdate(heldPlan,{clear:true}).plan,null);
+    assert.ok(applyPlanUpdate(heldPlan,{clear:true,advance:true}).error);
+    assert.ok(applyPlanUpdate(heldPlan,{clear:true,investigation:{}}).error);
+    assert.ok(applyPlanUpdate(heldPlan,{clear:true,steps:[{title:'  '}]}).error);
+  });
+  await t.test('다른 요청에서 같은 단계명·번호를 모두 재사용해도 새 작업으로 시작',()=>{
+    const again=freshSteps.map((s,i)=>({...s,title:heldPlan.steps[i].title}));
+    for(const shared of [1,3,5]){
+      const steps=again.map((s,i)=>i<shared?s:freshSteps[i]);
+      const next=applyPlanUpdate(heldPlan,{steps},{newTurn:true}).plan;
+      assert.deepEqual(next.steps,steps);
+      assert.equal(next.summary,'');
+    }
+  });
+  await t.test('완료 번호와 충돌한 열린 단계는 완료 갱신과 반복 전송 뒤에도 유지',()=>{
+    const prior=applyPlanUpdate(null,{steps:[
+      {id:'1',title:'앞선 준비',status:'done'},{id:'2',title:'앞선 작업',status:'done'},{id:'3',title:'보류'},
+    ]}).plan;
+    const active=applyPlanUpdate(prior,{steps:freshSteps.slice(0,2)}).plan;
+    const finish=freshSteps.slice(0,2).map(s=>({...s,status:'done'}));
+    const closed=applyPlanUpdate(active,{steps:finish}).plan;
+    assert.deepEqual(closed.steps,active.steps.map(s=>({...s,status:'done'})));
+    assert.deepEqual(applyPlanUpdate(closed,{steps:finish}).plan.steps,closed.steps);
+  });
+  await t.test('새 작업과 추가 작업에서 중복 제목·번호 조합의 순서와 ID를 모든 갱신에 보존',async()=>{
+    const {provisionalPlan}=await local('agentPlan');
+    const snapshot=(names,at)=>names.map((title,i)=>({
+      id:String(i+1),title,status:i<at?'done':i===at?'in_progress':'pending',
+    }));
+    let count=0;
+    for(let n=1;n<=9;n++)for(let m=2;m<=8;m++){
+      const old=snapshot(Array.from({length:n},(_,i)=>'part-'+i),n);
+      const prior={steps:[...old,{id:'held',title:'보류',status:'in_progress'}]};
+      for(const name of [i=>'new-'+i,i=>'part-'+i,i=>i?'step-'+i:'part-0',()=>'part-0',()=>'same',i=>'part-'+(n-i)]){
+        const titles=Array.from({length:m},(_,i)=>name(i));
+        for(const extra of [true,false]){
+          let plan=extra?provisionalPlan({steps:old},'read_file',{path:'demo.js'},'extra',true):prior;
+          let stableIds;
+          for(let at=0;at<=m;at++){
+            const steps=snapshot(titles,at);
+            const next=applyPlanUpdate(plan,{steps},{newTurn:!extra&&at===0});
+            assert.ifError(next.error);
+            plan=next.plan;
+            const ids=plan.steps.map(s=>s.id);
+            assert.equal(new Set(ids).size,ids.length);
+            stableIds??=ids;
+            assert.deepEqual(ids,stableIds);
+            const expected=extra?[...old,...steps]:steps;
+            assert.deepEqual(plan.steps,expected.map((s,i)=>({...s,id:ids[i]})));
+            if(extra)assert.deepEqual(plan.steps.slice(0,n),old);
+            count++;
+          }
+        }
+      }
+    }
+    assert.equal(count,4536);
+  });
+  await t.test('임시 계획에서 생략된 상태는 pending으로 처리하고 번호가 같아도 새 행 보존',async()=>{
+    const {provisionalPlan}=await local('agentPlan');
+    const old={steps:heldPlan.steps.slice(0,5)};
+    const temp=provisionalPlan(old,'read_file',{path:'demo.js'},'next',true);
+    const addition=[{id:'1',title:'추가 작업'},{id:'2',title:'추가 검증'}];
+    const result=applyPlanUpdate(temp,{steps:addition});
+    assert.ifError(result.error);
+    assert.deepEqual(result.plan.steps.slice(0,5),old.steps);
+    assert.deepEqual(result.plan.steps.slice(-2).map(s=>s.status),['in_progress','pending']);
+    assert.equal(new Set(result.plan.steps.map(s=>s.id)).size,7);
+  });
+  await t.test('FULL 안내가 명시적인 승인 조건, 시스템 권한, 외부 인증을 대신하지 않음',async()=>{
+    const {misstatesToolApproval}=await local('agentPlan');
+    const draft='사용자 승인이 필요합니다.';
+    assert.ok(misstatesToolApproval(draft,'코드 변경 후 확인해줘'));
+    assert.ok(misstatesToolApproval('I need your approval to proceed.','Fix the file'));
+    for(const task of ['시작 전 반드시 내 승인을 받아','먼저 물어봐','Ask first before editing.'])
+      assert.equal(misstatesToolApproval(draft,task),false,task);
+    for(const response of ['운영체제 관리자 권한과 사용자 승인이 필요합니다.', '외부 서비스에서 사용자 승인이 필요합니다.',
+        '도구 승인이 필요하지 않습니다.', 'No approval is required.', '로그인 인증 후 작업이 가능합니다.'])
+      assert.equal(misstatesToolApproval(response,'코드 수정'),false,response);
+  });
+  await t.test('구체적인 중간 결함 보고와 단순 질문·오류 해소 확인 구분',async()=>{
+    const {reportsFailure}=await local('agentPlan');
+    for(const line of ['지금도 같은 오류가 반복돼요.','업데이트 계획이 무한히 거절됩니다.','버그가 또 나네.',
+        '버그 보고: 변경 직후 저장 버튼이 먹통입니다.','계속 멈춰요','Still broken. The on-screen balance never updates.','Tests failed again.',
+        '지금 갑자기 내 대화세션에서 지속적으로 Update Plan이 거절된다고 하는데, 도대체 왜 이러는거지',
+        '업데이트 플랜이 계속 거절되는데 왜 그런 거지?', '모바일 버튼이 안 눌립니다', '저장하면 화면이 깨져요',
+        '저장은 정상 동작하지만 전송 버튼은 여전히 먹통이에요.', 'It still fails, why?', 'The page still crashes.'])
+      assert.equal(reportsFailure(line),true,line);
+    for(const line of ['진행 상황 알려줘','오류 없이 정상 동작해.','이제 오류가 안 나요','오류가 있나요?', '오류 메시지를 설명해 주세요.',
+        '해결된 버그 목록을 보여줘','오류가 해결됐습니다','The bug is fixed.','No errors now.','Why did the last test fail?',
+        '오류 발생하면 알려주세요', '오류가 발생한다면', '여전히 오류가 안 납니다', '왜 테스트가 실패했나요?',
+        '또 오류가 날 수도 있어', '오류가 발생하지 않습니다', 'If the page still crashes, let me know.'])
+      assert.equal(reportsFailure(line),false,line);
+  });
+  await t.test('조사 근거가 없을 때 강제 계획 갱신을 해제하고 재시작 이후에도 진단 기회 제공',()=>{
+    const watch=createPlanWatch();
+    const plan={...heldPlan,provisionalFrom:5};
+    const request=w=>w.request(plan,{initial:true,revision:true,render:()=>''});
+    assert.ok(request(watch));
+    for(let i=0;i<13;i++){
+      watch.observe({name:'update_plan',status:'error',meta:{planRejected:true,planIssue:'evidence'},args:{summary:'attempt '+i}});
+      assert.equal(request(watch),undefined);
+    }
+    const restored=createPlanWatch(structuredClone(watch.snapshot()));
+    assert.equal(request(restored),undefined);
+    assert.ok(restored.takeInspection());
+    assert.equal(restored.takeInspection(),false);
+    restored.observe({name:'read_file',status:'done'});
+    assert.equal(request(restored),undefined);
+    restored.observe({name:'update_plan',status:'done',args:{steps:freshSteps}});
+    assert.ok(request(restored));
+  });
+  await t.test('검수에는 계획 거절과 재승인 순서만 전달하고 작업 증거 번호에는 영향 없음',async()=>{
+    const {recordResult}=await local('persistent');
+    const state={workspace:workspacePath,evidence:[]};
+    const args={steps:freshSteps,investigation:{targets:['demo.js'],sources:['demo.js'],cause:'unverified hypothesis',extra:'private proposal'}};
+    const bad={name:'update_plan',args,status:'error',meta:{planRejected:true,planIssue:'evidence'},output:'missing read'};
+    for(let i=0;i<15;i++)recordResult(state,bad);
+    assert.equal(state.evidence.length,0);
+    recordResult(state,{name:'list_directory',args:{},status:'done',output:'demo.js'});
+    recordResult(state,{name:'update_plan',args,status:'done'});
+    assert.equal(state.evidence.length,1);
+    assert.equal(state.planValidation.count,16);
+    assert.equal(state.planValidation.events.length,12);
+    assert.equal(state.planValidation.events[0].afterObservation,0);
+    assert.equal(state.planValidation.events[1].sameAsPrior,true);
+    assert.equal(state.planValidation.events[0].proposedCause,'unverified hypothesis');
+    assert.equal(state.planValidation.events[0].stepCount,5);
+    assert.equal(state.planValidation.events.at(-1).afterObservation,1);
+    assert.equal(state.planValidation.events.at(-1).accepted,true);
+    assert.ok(!JSON.stringify(state.planValidation).includes('private proposal'));
+    for(let i=0;i<32;i++)recordResult(state,{name:'update_plan',args:{summary:'progress'},status:'done'});
+    assert.equal(state.planValidation.events.length,12);
+    assert.equal(state.planValidation.events[0].accepted,false);
+    assert.equal(state.planValidation.acceptedChecklist.attempt,16);
+    assert.equal(state.planValidation.acceptedChecklist.afterObservation,1);
+    assert.deepEqual(state.planValidation.acceptedChecklist.submittedSteps,freshSteps);
+  });
+  await t.test('첫 steps와 후속 조사, 요약의 순서를 보존하고 생략된 중간 기록과 구형 저장본을 구분',()=>{
+    const state={workspace:workspacePath,evidence:[]};
+    const send=(args)=>recordResult(state,{name:'update_plan',args,status:'done'});
+    const steps=freshSteps.map((s,i)=>({...s,id:'phase-'+(i+11)}));
+    send({steps,summary:'not part of a receipt'});
+    recordResult(state,{name:'list_directory',args:{},status:'done',output:'demo.js'});
+    send({investigation:{targets:['demo.js'],sources:['demo.js']}});
+    for(let i=0;i<30;i++)send({summary:'some progress'});
+    const {events,fromStart,version,count}=state.planValidation;
+    assert.equal(count,32);
+    assert.equal(version,2);
+    assert.equal(fromStart,true);
+    assert.equal(events.length,12);
+    assert.equal(events[0].attempt,1);
+    assert.equal(events[0].kind,'steps');
+    assert.deepEqual(events[0].submittedSteps,steps);
+    assert.equal(events[1].kind,'investigation');
+    assert.equal(events[1].hasSteps,false);
+    assert.equal(events[1].afterObservation,1);
+    assert.equal(events.at(-1).attempt,32);
+    assert.equal(state.evidence.length,1);
+    assert.ok(!JSON.stringify(events).includes('not part of a receipt'));
+    state.planValidation={count:2,events:[{attempt:1},{attempt:2}]};
+    send({steps});
+    assert.equal(state.planValidation.fromStart,false);
+    assert.equal(state.planValidation.events.at(-1).attempt,3);
+  });
+  await t.test('긴 조사 자료와 끝부분의 가설을 실제 제출 수대로 보존하고 오래된 일부 기록과 구분',async()=>{
+    const {auditDraft}=await local('persistentReview');
+    const snapshot=async (planValidation,context=128000)=>{
+      const rows=[{id:1,good:true,tool:'read_file',result:'verified'}];
+      let payload;
+      await auditDraft({state:{evidence:rows},context,data:{goal:'제출 내역 확인',planValidation},rows,draft:'기록 검토 결과',
+        request:async messages=>{
+          assert.ok(Buffer.byteLength(JSON.stringify(messages))<=context-Math.min(16384,Math.floor(context/5))-1024);
+          payload=JSON.parse(messages[1].content).planValidation;
+          return {pass:true,valid:true,ids:[1]};
+        }});
+      assert.ok(payload);
+      return payload;
+    };
+    for(const n of [1,4,5,9,25,128]){
+      const state={evidence:[],sequence:0};
+      const send=(args,accepted=true)=>recordResult(state,{name:'update_plan',args,status:accepted?'done':'error',
+        output:'validation '.repeat(55),meta:accepted?{}:{planRejected:true,planIssue:'format',planApprovalConflict:true}});
+      const steps=Array.from({length:32},(_,i)=>({title:'검사 '+i,id:String(i+1),status:i?'pending':'in_progress'}));
+      const sources=Array.from({length:n},(_,i)=>'lib/'+i+'/항목_'+i+'.ts');
+      sources[n-1]='a/'.repeat(60)+'긴 경로 🧪.ts';
+      const targets=sources.slice(-6);
+      const investigation={sources,targets,cause:'관찰 근거 '.repeat(80)+'아직 읽지 않은 부분은 가설입니다.',
+        impact:'계산 결과와 호출부에 영향을 줌',verification:'모든 경계값 검증',extra:'never retain arbitrary fields'};
+      send({steps});
+      for(let i=0;i<7;i++)send({summary:'진행'});
+      state.sequence=6;
+      send({investigation,ready_for_approval:true},false);
+      state.sequence=9;
+      send({investigation:{...investigation,cause:'확인된 새 근거'}});
+      for(let i=0;i<25;i++)send({summary:'추가 진행'});
+      const saved=JSON.stringify(state.planValidation);
+      assert.ok(!saved.includes(investigation.extra));
+      const restored=JSON.parse(saved);
+      assert.equal(restored.events.length,12);
+      assert.equal(restored.archived.length,2);
+      const history=await snapshot(restored);
+      const [rejected,accepted]=history.events.filter(e=>e.investigation);
+      assert.deepEqual(history.events[0].submittedSteps,steps);
+      assert.deepEqual([rejected.attempt,accepted.attempt],[9,10]);
+      assert.deepEqual([rejected.afterObservation,accepted.afterObservation],[6,9]);
+      assert.equal(rejected.approvalConflict,true);
+      assert.equal(rejected.detailTruncated,true);
+      assert.equal(rejected.proposedCause,investigation.cause);
+      assert.equal(rejected.proposedImpact,investigation.impact);
+      assert.equal(rejected.proposedVerification,investigation.verification);
+      assert.equal(accepted.proposedCause,'확인된 새 근거');
+      for(const r of [rejected,accepted]){
+        assert.deepEqual(r.sources,sources);
+        assert.deepEqual(r.targets,targets);
+        assert.equal(r.sourceCount,n);
+        assert.equal(r.targetCount,targets.length);
+        assert.ok(!r.legacyExcerpt);
+      }
+      assert.equal(JSON.stringify(restored),saved);
+      assert.equal(state.sequence,9);
+      if(n===128){
+        const small=await snapshot(restored,16000);
+        for(const e of small.events.filter(e=>e.investigation)){
+          assert.equal(e.sourceCount,n);
+          if(e.sources)assert.deepEqual(e.sources,sources);
+          else assert.ok(e.omittedFields.includes('sources'));
+        }
+        assert.equal(JSON.stringify(restored),saved);
+      }
+    }
+    const old={version:2,count:1,fromStart:true,events:[{attempt:1,investigation:true,targets:['x'],sources:['a','b','c','d']}]};
+    const legacy=(await snapshot(old)).events[0];
+    assert.equal(legacy.legacyExcerpt,true);
+    assert.equal(legacy.sourceCount,undefined);
+    assert.equal(old.events[0].legacyExcerpt,undefined);
+  });
+  await t.test('검증 게이트 · 실행 전 차단은 보완 후 실제 게이트에서 다시 평가, 실행 실패 잠금은 유지',async()=>{
+    const {createProgressGuard}=await local('agentContinuation');
+    const guard=createProgressGuard();
+    const blocked={name:'run_powershell',args:{command:'check'},status:'error',meta:{investigationRequired:true}};
+    const executed={...blocked,args:{command:'other'},meta:{exitCode:1}};
+    for(let i=0;i<4;i++)guard.observe([blocked,executed]);
+    const resumed=createProgressGuard(guard.snapshot());
+    assert.equal(resumed.blocked(blocked.name,blocked.args),false);
+    assert.equal(resumed.blocked(executed.name,executed.args),true);
+  });
+
+  await t.test('검증 게이트 · 개별 출력은 참고용, 전체 실패는 동일 검사를 실제 통과해야 해소',async()=>{
+    const {executeAgentTool}=await local('agent'),{trackChecks}=await local('agentResults');
+    const args={command:"Write-Output 'compile=0'; Write-Output 'private-note=99'; Write-Output 'test_exit=1'; Write-Output 'fail 2'; Write-Output 'AssertionError private'; Write-Output '  17 !== 42'; exit 1"};
+    const result=await executeAgentTool('run_powershell',args,workspacePath,AbortSignal.timeout(30000));
+    assert.deepEqual(result.meta.reportedFailure,{type:'AssertionError',failCount:2,comparison:[17,'!==',42]});
+    assert.deepEqual(result.meta.reportedStages,[{stage:'compile',reportedCode:0},{stage:'test',reportedCode:1}]);
+    assert.equal(result.meta.exitCode,1);
+    const failures={}, record=(a,status,meta)=>trackChecks(failures,{name:'run_powershell',args:a,status,meta},workspacePath);
+    record(args,'error',result.meta);
+    record({command:'another'},'done',{exitCode:0});
+    assert.equal(Object.keys(failures).length,1);
+    record(args,'done',{exitCode:0});
+    assert.deepEqual(failures,{});
+  });
+
+  await t.test('검증 게이트 · 내부 근거 면제와 외부 작업의 실제 승인을 구별',async()=>{
+    const {validationApproval}=await local('agentPlan');
+    const args={ready_for_approval:true,summary:'검증 예외 승인 요청'};
+    assert.equal(validationApproval(args,'합계 계산 개선'),true);
+    assert.equal(validationApproval(args,'수정 전 반드시 물어보고 진행'),false);
+    assert.equal(validationApproval({...args,investigation:{}},'수정'),false);
+    for(const action of ['배포','결제','삭제','로그인','관리자 권한','사용자 선택']){
+      assert.equal(validationApproval({...args,summary:'검증 후 '+action+' 승인 요청'},'검사'),false);
+    }
+  });
+  await t.test('검증 게이트 · 동일한 복합 검사를 분리해서 전부 재실행한 경우에만 해소',async()=>{
+    const {trackChecks}=await local('agentResults');
+    const first='node --check price.js',second='node --test price.test.js',pair=first+'; '+second;
+    for(const script of [pair,first+'; Write-Output ok; '+second,first+'; '+first,first+' | '+second,first+'; '+second+' > out.log']){
+      let work={unresolved:{}};
+      const record=(command,exitCode=0,root=workspacePath,extra={})=>trackChecks(work.unresolved,{
+        name:'run_powershell',args:{command},status:exitCode?'error':'done',meta:{exitCode,...extra}
+      },root,work);
+      record(script,1);
+      record(first);
+      work=structuredClone(work);
+      assert.ok(!JSON.stringify(work).includes('price.js'));
+      record(second,0,tmp);
+      record(second,0,workspacePath,{noEvidence:true});
+      assert.equal(Object.keys(work.unresolved).length,1);
+      record(first);
+      trackChecks(work.unresolved,{name:'edit_file',args:{path:'price.js'},status:'done',meta:{fileChanged:true}},workspacePath,work);
+      record(second);
+      assert.equal(Object.keys(work.unresolved).length,1);
+      record(first);
+      assert.equal(Object.keys(work.unresolved).length,script===pair?0:1,script);
+    }
+  });
+
+  await t.test('검증 게이트 · JSON과 Python 구문만 검사하고 소스 부작용·출력 파일 없음',async t=>{
+    const {inspectCode}=await local('agentChecks');
+    const root=fs.mkdtempSync(path.join(tmp,'syntax-'));
+    const probe=async(file,text)=>{
+      fs.writeFileSync(path.join(root,file),text);
+      const result=await inspectCode(root,{path:file,operation:'diagnostics'},AbortSignal.timeout(30000));
+      assert.equal(fs.readFileSync(path.join(root,file),'utf8'),text);
+      assert.equal(result.meta.sha256.length,64);
+      return result.meta.diagnostics;
+    };
+    assert.equal(await probe('data.json','{"count":2}'),0);
+    assert.equal(await probe('data.json','{"count":}'),1);
+    if((await (await local('scriptingRuntimes')).getScriptingRuntimes())?.python){
+      assert.equal(await probe('calc.py',"raise RuntimeError('never execute this source')"),0);
+      assert.equal(await probe('calc.py','def broken(:\n pass'),1);
+      assert.deepEqual(fs.readdirSync(root).sort(),['calc.py','data.json']);
+    }else t.diagnostic('No local Python 3 interpreter');
+    await assert.rejects(()=>inspectCode(root,{path:'../outside.json',operation:'diagnostics'}));
+  });
+
+  for(const persistent of [false,true]){
+    await t.test('검증 게이트 · '+(persistent?'Persistent':'일반')+' 부분 실패 뒤 재조사와 체크리스트·사용자 승인 분리',async()=>{
+      const {createInvestigation}=await local('agentInvestigation');
+      const {executeAgentTool}=await local('agent');
+      const {recordResult}=await local('persistent');
+      const signal=AbortSignal.timeout(30000),root=fs.mkdtempSync(path.join(tmp,'recheck-'));
+      const work={requestedChange:true},readCache=new Map(),observedFiles=new Map(),seen=[];
+      const goal='요금 계산 수정',planState={goal,plan:null};
+      const steps=['파일 조사','원인 확인','수정','검사'].map((title,i)=>({id:String(i+1),title,status:i?'pending':'in_progress'}));
+      const report={targets:['price.js'],sources:['price.js','client.js'],cause:'price subtracts a percentage as a fixed amount',impact:'client.js calls price',verification:'check percentage calculation and totals'};
+      const inquiry=createInvestigation({work,root,roots:[root],observed:observedFiles,readCache,goal,persistent,signal,
+        review:async e=>{seen.push(e);return e.findings.cause.startsWith('unsupported')?'OBSOLETE_ASSERTION: missing result':null}});
+      const ctx={planState,inquiry,observedFiles,readCache,permissionMode:'full-auto'};
+      const send=async(name,args)=>{
+        const res=await executeAgentTool(name,args,root,signal,ctx);
+        const good=!res.meta?.planRejected;
+        const event={name,args,...res,status:good?'done':'error'};
+        inquiry.observe(event,good);
+        if(name==='update_plan')recordResult(work,event);
+        return res;
+      };
+      const submit=async args=>{inquiry.begin();return send('update_plan',args)};
+      const lookup=file=>send('read_file',{path:file});
+      fs.writeFileSync(path.join(root,'price.js'),'export const price = (n,p)=>n-p;');
+      fs.writeFileSync(path.join(root,'client.js'),"import {price} from './price.js';");
+      await submit({steps});
+      inquiry.begin();await lookup('price.js');await lookup('client.js');
+      assert.ok(!(await submit({investigation:report})).meta?.planRejected);
+      const before=structuredClone(planState.plan.steps);
+      inquiry.begin();
+      inquiry.observe({name:'run_powershell',args:{command:'never send raw command'},status:'error',output:'private output',
+        meta:{exitCode:1,fileChanged:false,trackedChanges:[],reportedStages:[{stage:'compile',reportedCode:0}]}},false);
+      assert.match(inquiry.refreshHint(),/supporting/);
+      assert.ok(await inquiry.before('write_file',{},['price.js'],planState.plan));
+      for(let i=0;i<8;i++)inquiry.observe({name:'run_powershell',status:'error',meta:{investigationRequired:true}},false);
+      const bad={...report,cause:'unsupported claim of complete success'};
+      const missing=await submit({investigation:bad});
+      assert.match(missing.output,/Missing prior successful read_file for price\.js\./);
+      assert.equal(missing.meta.checklistRetained,true);
+      inquiry.begin();await lookup('price.js');
+      assert.match((await submit({investigation:bad})).output,/OBSOLETE_ASSERTION/);
+      assert.deepEqual(planState.plan.steps,before);
+      const last=seen.at(-1);
+      assert.equal(last.checks.filter(c=>c.outcome==='not_executed').length,3);
+      const failed=last.checks.find(c=>c.outcome==='failed');
+      assert.equal(failed.exitCode,1);
+      assert.equal(failed.reportedStages[0].reportedCode,0);
+      assert.doesNotMatch(JSON.stringify(last),/private output|never send raw command/);
+      const count=seen.length;
+      assert.match((await submit({investigation:bad})).output,/OBSOLETE_ASSERTION/);
+      assert.equal(seen.length,count);
+      const denied=await submit({ready_for_approval:true,summary:'근거 부족으로 검증 예외 승인 요청'});
+      assert.ok(denied.meta.planApprovalConflict);
+      inquiry.begin();
+      inquiry.observe({name:'run_powershell',status:'error',meta:{notExecuted:true,noEvidence:true}},false);
+      assert.match(inquiry.refreshHint(),/supporting/);
+      assert.ok(!planState.plan.readyForApproval);
+      assert.ok(!(await submit({summary:'현재 결과 재조사 중'})).meta?.planRejected);
+      assert.ok(await inquiry.before('write_file',{},['price.js'],planState.plan));
+      const revised={...report,cause:'Current price returns n-p. Combined check failed. No separate success claimed.'};
+      const fixed=await submit({investigation:revised});
+      assert.equal(fixed.meta.recheckedSources,1);
+      assert.doesNotMatch(JSON.stringify(seen.at(-1)),/OBSOLETE_ASSERTION/);
+      assert.equal(seen.at(-1).checks.at(-1).outcome,'not_executed');
+      assert.equal(seen.at(-1).checks.find(c=>c.outcome==='failed').exitCode,1);
+      assert.equal(seen.at(-1).planValidation.attempts[0].accepted,true);
+      assert.equal(await inquiry.before('write_file',{},['price.js'],planState.plan),undefined);
+      assert.ok(await inquiry.before('run_powershell',{command:'unknown'},['extra.txt'],planState.plan));
+      inquiry.begin();
+      await send('write_file',{path:'price.js',content:'export const price = (n,p)=>n*(1-p/100);'});
+      inquiry.begin();await lookup('price.js');
+      assert.equal(inquiry.view().phase,'verify');
+      inquiry.begin();
+      inquiry.observe({name:'run_powershell',args:{command:'node --check price.js; node --test price.test.js'},
+        status:'done',meta:{exitCode:0,fileChanged:false,trackedChanges:[]}},true);
+      inquiry.begin();
+      inquiry.observe({name:'run_tests',status:'done',meta:{testPassed:true,exitCode:0}},true);
+      assert.equal(inquiry.view().phase,'verify');
+      assert.equal(await inquiry.verifiedClosure({...report,targets:['client.js']}),undefined);
+      const priorPlan=structuredClone(planState.plan);
+      const beforeReviews=seen.length;
+      const closure={steps:steps.map(s=>({...s,status:'done'})),investigation:{...report,cause:'new text cannot replace approved cause'}};
+      const closed=await submit(closure);
+      assert.match(closed.output,/Kept the original investigation/);
+      assert.equal(inquiry.view().cause,revised.cause);
+      assert.equal(seen.length,beforeReviews);
+      planState.plan=priorPlan;
+      fs.writeFileSync(path.join(root,'client.js'),'outside change');
+      assert.match(await inquiry.before('write_file',{},['price.js'],planState.plan),/changed/i);
+      assert.equal(fs.readFileSync(path.join(root,'client.js'),'utf8'),'outside change');
+      planState.goal='검증 후 사용자가 승인할 때까지 대기해';
+      assert.ok(!(await submit({ready_for_approval:true,summary:'검증 후 승인 요청'})).meta?.planRejected);
+      assert.equal(planState.plan.readyForApproval,true);
+    });
+  }
+
+  await t.test('반복 거절은 정확한 인자만 차단하고 실제 조회 후 재시도 허용',async()=>{
+    const {createProgressGuard}=await local('agentContinuation');
+    const guard=createProgressGuard();
+    const rejected={name:'update_plan',status:'error',args:{summary:'자료 확인'},meta:{planRejected:true},output:'update_plan rejected: missing data'};
+    for(let i=0;i<4;i++)guard.observe([rejected]);
+    assert.ok(guard.blocked(rejected.name,rejected.args));
+    assert.equal(guard.blocked('update_plan',{steps:freshSteps}),false);
+    const restored=createProgressGuard(guard.snapshot());
+    assert.ok(restored.blocked(rejected.name,rejected.args));
+    restored.observe([{name:'read_file',args:{path:'demo.js'},status:'done',output:'now read'}]);
+    assert.equal(restored.blocked(rejected.name,rejected.args),false);
+    for(let i=0;i<6;i++)restored.observe([{name:'update_plan',status:'done',args:{advance:true},output:'successful'}]);
+    assert.equal(restored.blocked('update_plan',{advance:true}),false);
+  });
+  await t.test('시각과 길이가 같은 외부 변경도 최신 파일을 표시하고 실제 중복만 억제',async()=>{
+    const {executeAgentTool}=await local('agent');
+    const cache={readCache:new Map(),observedFiles:new Map()};
+    const file=filename('cache');
+    const lookup=()=>executeAgentTool('read_file',{path:'cache.txt'},workspacePath,AbortSignal.timeout(5000),cache);
+    for(const value of ['old','new','old']){
+      fs.writeFileSync(file,value);
+      fs.utimesSync(file,1700000000,1700000000);
+      const current=await lookup();
+      assert.equal(current.meta.duplicateRead,undefined);
+      assert.ok(current.output.endsWith(value));
+      assert.equal((await lookup()).meta.duplicateRead,true);
+    }
+    assert.equal(cache.readCache.size,1);
+  });
+  await t.test('런타임에 실제 로드한 공통 작업 계획 모듈 버전 표시',async()=>{
+    const {livePlanVersion}=await local('agentPlan');
+    const {getRuntimeState}=await local('runtime');
+    assert.ok(livePlanVersion>=2);
+    assert.equal(getRuntimeState().livePlanVersion,livePlanVersion);
+  });
+  await t.test('PowerShell 검수 기록에서 조회 결과와 실제 오류가 남음',{skip:process.platform!=='win32'},async()=>{
+    const {runPowerShellCommand}=await local('workspace');
+    const {recordResult}=await local('persistent');
+    const root=fs.mkdtempSync(path.join(tmp,'powershell-'));
+    fs.writeFileSync(path.join(root,'answer.txt'),'12345');
+    const command='Get-ChildItem -File | Select-Object Name,Length | Format-Table -AutoSize';
+    const diagnostic=await runPowerShellCommand(command,root,{suppressProgress:true});
+    assert.equal(diagnostic.exitCode,0);
+    assert.doesNotMatch(diagnostic.stderr,/S="progress"/);
+    const state={workspace:root,evidence:[]};
+    recordResult(state,{name:'run_powershell',args:{command},status:'done',meta:{workspace:root,exitCode:0},output:diagnostic.stdout+'\n'+diagnostic.stderr});
+    assert.match(state.evidence[0].result,/answer\.txt\s+5/);
+    const failed=await runPowerShellCommand("Write-Error 'diagnostic-test'; exit 2",root,{suppressProgress:true});
+    assert.equal(failed.exitCode,2);
+    assert.match(failed.stderr,/diagnostic-test/);
+  });
+  await t.test('읽기 전용 PowerShell 조회 파이프라인 구분 및 부작용 명령 차단',async()=>{
+    const {createInvestigation,changePaths}=await local('agentInvestigation');
+    const inquiry=createInvestigation({work:{},root:workspacePath,roots:[workspacePath],goal:'프로젝트 조사',
+      observed:new Map(),readCache:new Set(),signal:AbortSignal.timeout(5000)});
+    const check=command=>inquiry.before('run_powershell',{command},changePaths('run_powershell',{command}),null);
+    for(const command of [
+      "Get-Process | Where-Object { $_.ProcessName -match 'node' } | Select-Object Id,ProcessName,StartTime | Format-Table -AutoSize",
+      'Get-ChildItem -File | Sort-Object Length -Descending | Select-Object -First 4 Name,Length',
+      "Get-Content -Raw 'settings.json' | ConvertFrom-Json | Select-Object version",
+      'Get-Content -LiteralPath "test.txt" | Select-String -Pattern "demo"',
+      'git status --short | Out-String',
+      "$ProgressPreference='SilentlyContinue'; Get-ChildItem -File |\n Select-Object Name,Length",
+    ])assert.equal(await check(command),undefined,command);
+    for(const command of [
+      "Get-ChildItem | ForEach-Object { Set-Content a.txt foo }","Get-Process | Where-Object { $_.Kill() }",
+      "Get-ChildItem | Select-Object Name; Set-Content a.txt 1","Get-ChildItem | Out-File a.txt",
+      "Get-ChildItem | Where-Object { $_.Name -eq $(Get-Date) }","Get-Content a.txt > b.txt",
+      'Get-ChildItem | Select-Object -Property @{n="v";e={1}}','Get-Content a.txt | Invoke-Expression',
+      'Get-Process | Select-Object -PipelineVariable foo','Get-ChildItem | Select-Object Name\nSet-Content a.txt bad',
+      'Get-ChildItem | Select-Object Name &','py -c "print(42)"',
+    ])assert.ok(await check(command),command);
+    inquiry.block({lookup:true});
+    inquiry.observe({name:'read_file',status:'done',meta:{path:'a.txt',sha256:'observed'}},true);
+    assert.equal(inquiry.blocked,false);
+    inquiry.block();
+    inquiry.block({lookup:true});
+    inquiry.observe({name:'read_file',status:'done',meta:{path:'a.txt',sha256:'observed'}},true);
+    assert.equal(inquiry.blocked,true);
+  });
   await t.test('진행 중 새 단계 추가와 완료 후 부분 갱신은 이전 단계 번호·상태를 보존',()=>{
     const base=applyPlanUpdate(null,{steps:[{id:'s',title:'조사',status:'done'},{id:'t',title:'편집'}]}).plan;
     const extra=applyPlanUpdate(base,{append_steps:[{title:'검증'},{title:'검증'}]}).plan;
@@ -698,10 +1292,881 @@ await test('VeniceWeb agent harness', async t => {
   });
   const inspect=[['code_inspect',{path:'demo.js',operation:'diagnostics'}]];
   const jsWrite=content=>[['write_file',{path:'demo.js',content}]];
+  const readDemo=[['read_file',{path:'demo.js'}]];
+  const refs=[['grep_search',{pattern:'foo'}]];
+  const diagnosis=(cause='demo.js의 foo 선언에서 초기값이 틀림')=>[['update_plan',{
+    summary:'변경 범위와 호출 경로 확인',investigation:{
+      targets:['demo.js'],sources:['demo.js'],cause,impact:'foo를 참조하는 호출에 영향',verification:'구문 진단과 변경값 확인',
+    },
+  }]];
+  const trace=[[...readDemo,...refs],diagnosis()];
+  for(const p of [false,true]){
+    const label=p?'Persistent':'일반';
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    const newTask='demo.js에서 foo 값을 6으로 수정하고 구문을 검사해줘.';
+    const program=[[...readDemo,...refs],diagnosis(),...(p?['INV_OK']:[]),
+      jsWrite('const foo = 6;'),inspect,checklist(true),'foo를 6으로 수정하고 확인했습니다.',...(p?['INV_FINAL']:[])];
+    const done=x=>complete(x)&&(!p||x.verified)&&x.plan.investigation?.phase==='verify'&&
+      x.tools.filter(z=>z==='write_file/done').length===1;
+    await trial(label+' · 이전 보류 계획 ID를 재사용하는 별도 요청',newTask,
+      [[['update_plan',{title:'새 프로젝트 작업',steps:freshSteps}]],...program],
+      '이전 완료 상태와 분리',x=>done(x)&&x.choices[0]==='update_plan'&&x.plans[0].steps.length===5&&x.plans[0].steps[0].status==='in_progress'&&
+        x.plans[0].steps.every(s=>s.title.startsWith('새 작업')),{persistentMode:p,currentPlan:heldPlan});
+    if(p){
+      assert.ok(lastAudit.initialChecklist?.includes(freshSteps[0].title)&&!lastAudit.initialChecklist.includes(heldPlan.steps[0].title));
+      assert.equal(lastAudit.planValidation.fromStart,true);
+      assert.deepEqual(lastAudit.planValidation.events[0].submittedSteps,freshSteps);
+      const receipt=preflights.at(-1).planValidation;
+      assert.deepEqual(receipt.first.submittedSteps,freshSteps);
+      assert.equal(receipt.first.accepted,true);
+      assert.equal(receipt.first.afterObservation,0);
+      assert.equal(receipt.first.attempt,1);
+      assert.equal(receipt.fromStart,true);
+      assert.ok(!('events' in receipt));
+    }
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    await trial(label+' · 새 복합 작업이 보류 계획을 첫 계획으로 쓰거나 계획 전 도구를 실행하지 않음',newTask,
+      [readDemo,[['update_plan',{title:'새 작업',steps:freshSteps}]],...program],
+      '조사 거절과 달리 기존 계획만으로 새 작업 시작 금지',
+      x=>done(x)&&x.choices[0]==='update_plan'&&x.tools[0]==='read_file/error'&&
+        x.tools[1]==='update_plan/done'&&x.tools[2]==='read_file/done',
+      {persistentMode:p,currentPlan:heldPlan,permissionMode:'full-auto'});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    await trial(label+' · 보류된 계획을 지우면서 새 단계도 제출하면 한 번에 등록',newTask,
+      [[['update_plan',{clear:true,title:'새 작업',steps:freshSteps}]],...program],
+      '삭제만 성공하거나 기존 미완료 행을 잘못 붙이지 않음',
+      x=>done(x)&&x.choices[0]==='update_plan'&&x.tools[0]==='update_plan/done'&&
+        x.plans[0].steps?.length===5&&x.plans[0].steps[0].title===freshSteps[0].title&&
+        !x.tools.includes('update_plan/error'),
+      {persistentMode:p,currentPlan:heldPlan,permissionMode:'full-auto'});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    const oldShared={...heldPlan,steps:heldPlan.steps.map((s,i)=>({...s,title:freshSteps[i]?.title||s.title}))};
+    await trial(label+' · 기존 제목까지 일치하는 다른 작업의 진행 단계 보존',newTask,
+      [[['update_plan',{title:'새 프로젝트 작업',steps:freshSteps}]],...program],
+      '이전 제목이 같아도 새 작업의 단계는 미완료',x=>done(x)&&x.plans[0].steps.length===5&&x.plans[0].steps[0].status==='in_progress'&&
+        !x.tools.includes('update_plan/error'),{persistentMode:p,currentPlan:oldShared});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    const turn=openJob({});
+    const interim=[],priorReviews=preflights.length;
+    const second=[['update_plan',{...diagnosis('새 보고 후 현재 foo 선언과 사용처 재확인')[0][1],steps:checklist()[0][1].steps}]];
+    await trial(label+' · 명령어 없는 중간 오류 보고가 기존 수정 근거를 무효화',newTask,
+      [checklist(),[...readDemo,...refs],diagnosis(),...(p?['INV_OK']:[]),jsWrite('const foo = 99;'),
+       [...readDemo,...refs],second,'INV_OK',jsWrite('const foo = 6;'),inspect,checklist(true),'foo 확인 완료',...(p?['INV_FINAL']:[])],
+      '기존 진단에 따른 변경을 막고 재확인 후 수정',
+      x=>done(x)&&x.plans.some(a=>a.investigation?.phase==='recheck')&&interim.join('|')==='const foo=1;|const foo = 6;',
+      {persistentMode:p,turnInput:turn,onEvent(event,d){
+        if(event==='plan_update'&&d.investigation?.phase==='ready'&&!turn.data.inputs.length)
+          turn.enqueue({text:'같은 오류가 계속 발생해요.'});
+        if(event==='tool_result'&&d.name==='write_file')interim.push(fs.readFileSync(path.join(workspacePath,'demo.js'),'utf8'));
+      }});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    assert.ok(preflights.length>priorReviews);
+    for(const {planValidation:v} of preflights.slice(priorReviews)){
+      assert.equal(v.first.attempt,1);
+      assert.equal(v.first.accepted,true);
+      assert.equal(v.first.afterObservation,0);
+      assert.deepEqual(v.first.submittedSteps,checklist()[0][1].steps.map(s=>({id:null,...s})));
+      assert.ok(!v.acceptedChecklist);
+    }
+    const late=openJob({});
+    const lateStatuses=[];
+    await trial(label+' · 검증 직후 오류 보고가 오면 무관한 파일 조회나 이전 근거로 완료하지 않음',newTask,
+      [checklist(),...program.slice(0,p?5:4),checklist(true),readA,checklist(true),inspect,checklist(true),
+       'foo 값을 재검증했습니다.',...(p?['INV_FINAL']:[])],
+      '두 차례 종료 보류 후 최신 구문 검사로 완료',
+      x=>done(x)&&!x.plan.investigation.failure&&lateStatuses.join('|')==='error|error|done',
+      {persistentMode:p,turnInput:late,onEvent(event,d){
+        if(event==='tool_result'&&d.name==='code_inspect'&&!late.data.inputs.length)
+          late.enqueue({text:'여전히 같은 오류가 발생해요.'});
+        if(event==='tool_result'&&d.name==='update_plan'&&late.data.inputs.length)lateStatuses.push(d.status);
+      }});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    const stale=openJob({});
+    let observations=0,freshObserved=false;
+    await trial(label+' · 장기 대화에서 누적된 동일 조회 차단은 새 보고의 재조사를 방해하지 않음',newTask,
+      [checklist(),[...readDemo,...refs],readDemo,readDemo,readDemo,readDemo,
+       [...readDemo,...refs],second,'INV_OK',jsWrite('const foo = 6;'),[...inspect,...checklist(true)],
+       'foo 확인 완료',...(p?['INV_FINAL']:[])],
+      '중간 제보 뒤 기존 경로를 새로 읽고 원인 재검증',
+      x=>done(x)&&freshObserved&&observations===6,
+      {persistentMode:p,turnInput:stale,onEvent(event,d){
+        if(event!=='tool_result'||d.name!=='read_file')return;
+        if(++observations===5)stale.enqueue({text:'여전히 같은 오류가 발생해요. 왜 이럴까요?'});
+        if(observations===6)freshObserved=d.status==='done'&&!!d.meta?.sha256&&!d.meta.duplicateRead;
+      }});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    fs.writeFileSync(path.join(workspacePath,'helper.js'),'// related to demo.js\nconst foo=2;');
+    fs.writeFileSync(path.join(workspacePath,'caller.js'),'// demo.js and helper.js use foo\n');
+    const linked=(fresh=false)=>{
+      const targets=['demo.js','helper.js'];
+      const sources=fresh?[...targets,'caller.js']:targets;
+      const report=diagnosis(fresh?'사용처와 선언부 대조 완료':'초기 선언 확인')[0][1];
+      return [['update_plan',{...report,investigation:{...report.investigation,targets,sources}}]];
+    };
+    const seenReads=[],denials=[];
+    let approvals=0;
+    await trial(label+' · FULL 사전 검수 보완 시 이전 두 파일을 다시 읽지 않고 빠진 사용처만 확인 후 실행',newTask,
+      [checklist(),[...readDemo,['read_file',{path:'helper.js'}],...refs],linked(),'INV_GAP',
+       [['read_file',{path:'caller.js'}]],linked(true),'INV_OK',
+       jsWrite('const foo = 6;'),inspect,checklist(true),'변경 및 검증 완료',...(p?['INV_FINAL']:[])],
+      '권한 요청 없음, 조회 3건, 수정 1회, 검증 완료',
+      x=>done(x)&&approvals===0&&seenReads.sort().join(',')==='caller.js,demo.js,helper.js'&&
+        denials.length===1&&/Reuse 2 prior/.test(denials[0])&&/Full Auto is active for this turn/.test(lastAgentPrompt),
+      {persistentMode:p,permissionMode:'full-auto',onEvent(event,d){
+        if(event==='approval_required')approvals++;
+        if(event==='tool_result'&&d.name==='read_file')seenReads.push(d.meta.path);
+        if(event==='tool_result'&&d.name==='update_plan'&&d.status==='error')denials.push(d.output);
+      }});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+    await trial(label+' · FULL 근거 부족을 사용자 승인으로 오인한 초안은 실제 조사로 바로잡음',newTask,
+      [checklist(),diagnosis(),'사용자 승인이 필요합니다. 도구 실행을 승인해 주세요.',...program],
+      '허위 권한 요청을 내보내지 않고 근거 보완 후 수정과 검증',
+      x=>done(x)&&!x.text.includes('사용자 승인이 필요')&&!x.text.includes('실행을 승인해')&&
+        x.tools.slice(0,4).join(',')==='update_plan/done,update_plan/error,read_file/done,grep_search/done',
+      {persistentMode:p,permissionMode:'full-auto'});
+    for(const initial of [true,false]){
+      fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+      const first=i=>[['update_plan',{...diagnosis('근거 부족 '+i)[0][1],steps:freshSteps}]];
+      await trial(label+' · '+(initial?'최초':'임시')+' 계획 거절 연속 2회 뒤 자료 조회와 새 계획 허용',newTask,
+        [first(1),first(2),[...readDemo,...refs],[['update_plan',{...diagnosis()[0][1],steps:checklist()[0][1].steps}]],...program.slice(2)],
+        '자동 도구 복원, 같은 오류 반복 시 조회만 제공, 새 근거로 복구 후 한 번만 작성',
+        x=>done(x)&&x.choices[0]==='update_plan'&&x.choices[1]==='auto'&&x.choices[2]==='auto'&&
+          x.offered[2].includes('read_file')&&!x.offered[2].includes('update_plan')&&!x.offered[2].includes('write_file')&&
+          x.offered[3].includes('update_plan')&&x.tools.slice(0,4).join()==='update_plan/error,update_plan/error,read_file/done,grep_search/done',
+        {persistentMode:p,...(initial?{}:{currentPlan:{...heldPlan,provisionalFrom:5}})});
+      if(p){
+        assert.deepEqual(lastAudit.planValidation.events.slice(0,3).map(r=>r.accepted),[false,false,true]);
+        const receipt=preflights.at(-1).planValidation;
+        assert.equal(receipt.first.accepted,false);
+        assert.deepEqual(receipt.first.submittedSteps,freshSteps);
+        assert.ok(!receipt.acceptedChecklist); // pending submission is not an approval
+        assert.deepEqual(receipt.attempts.map(x=>x.accepted),[false,false]);
+      }
+      fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
+      await trial(label+' · 검증 게이트 · '+(initial?'최초':'임시')+' 복구 중 미실행 계획 호출 이후 허용된 조회 유지',newTask,
+        [first(1),first(2),[...readDemo,...first(99),...refs],[['update_plan',{...diagnosis()[0][1],steps:checklist()[0][1].steps}]],...program.slice(2)],
+        '계획과 변경 도구는 계속 숨기고, 금지된 호출은 실행하지 않으며 나머지 읽기는 허용',
+        x=>done(x)&&!x.offered[2].includes('update_plan')&&!x.offered[2].includes('write_file')&&
+          x.tools.slice(0,5).join()==='update_plan/error,update_plan/error,read_file/done,update_plan/error,grep_search/done',
+        {persistentMode:p,...(initial?{}:{currentPlan:{...heldPlan,provisionalFrom:5}})});
+    }
+  }
+  for(const p of [false,true]){
+    const label=p?'Persistent':'일반';
+    const verify=p?['INV_FINAL']:[];
+    const file=path.join(workspacePath,'demo.js');
+    fs.writeFileSync(file,'export const foo = 1;');
+    const snapshots=[];
+    await trial(label+' · 선편집과 동일 응답의 자기 승인 차단 후 실제 조사로 복구','demo.js의 foo를 7로 수정하고 구문을 검사해줘.',
+      [checklist(),jsWrite('premature'),[...readDemo,...refs,...diagnosis()],diagnosis(),...(p?['INV_OK']:[]),
+        jsWrite('export const foo = 7;'),checklist(true),inspect,checklist(true),'foo를 7로 수정하고 구문을 검사했습니다.',...verify],
+      '근거 전 원본 보존, 조사 승인 후 한 번만 쓰고 검증',
+      x=>complete(x)&&(!p||x.verified)&&x.tools.filter(v=>v==='write_file/done').length===1&&
+        x.tools.includes('write_file/error')&&x.tools.filter(v=>v==='update_plan/error').length>=2&&
+        snapshots.join('|')==='export const foo = 1;|export const foo = 7;'&&x.plan.investigation.phase==='verify'&&
+        x.plans.some(v=>v?.investigation?.phase==='ready'&&v.investigation.reviewed===p),
+      {persistentMode:p,onEvent:(event,data)=>{
+        if(event==='tool_result'&&data.name==='write_file')snapshots.push(fs.readFileSync(file,'utf8'));
+      }});
+  }
+  await t.test('조사 근거 검증 · 미열람, 무관한 검색, 누락된 호출자, 변경된 의존성, 재시작',async()=>{
+    const {createInvestigation}=await local('agentInvestigation');
+    const {createHash}=await import('node:crypto');
+    const dir=fs.mkdtempSync(path.join(tmp,'investigation-'));
+    const work={sequence:0,assertions:{},evidence:[],requestedChange:true,requiredReads:['caller.js']};
+    const opts={root:dir,roots:[dir],goal:'버그 수정',work,observed:new Map(),readCache:new Set(),signal:AbortSignal.timeout(10000)};
+    const plan={steps:[{status:'in_progress'}]};
+    const impl='demo.js',caller='caller.js';
+    const proposal=diagnosis()[0][1].investigation;
+    let inquiry=createInvestigation(opts);
+    const inspectFile=(name,body)=>{
+      fs.writeFileSync(path.join(dir,name),body);
+      const sha256=createHash('sha256').update(body).digest('hex');
+      const id=++work.sequence;
+      work.evidence.push({id,tool:'read_file',result:body,good:true,sha256});
+      work.assertions[id]={path:name,workspace:dir};
+      inquiry.observe({name:'read_file',output:body,meta:{path:name,sha256}},true);
+    };
+    inquiry.begin();
+    inspectFile(caller,'import {foo} from "./demo.js";');
+    assert.match(await inquiry.analyze(proposal,plan),/read_file/);
+    inspectFile(impl,'export const foo = 0;');
+    assert.match(await inquiry.analyze(proposal,plan),/read_file/);
+    inquiry=createInvestigation({...opts,work:structuredClone(work)});
+    inquiry.begin();
+    assert.equal(await inquiry.analyze(proposal,plan),null);
+    const edit=(files=[impl])=>inquiry.before('apply_edits',{},files,plan);
+    assert.equal(await edit(),undefined);
+    assert.match(await edit([impl,caller]),/not covered/);
+    fs.writeFileSync(path.join(dir,caller),'new dependency');
+    assert.match(await edit(),/changed/);
+    assert.equal(inquiry.view().phase,'recheck');
+    assert.match(await edit(),/Investigation/);
+    inquiry.begin();
+    inspectFile(impl,'export const foo = 0;');
+    inquiry.observe({name:'grep_search',args:{pattern:'irrelevant'}},true);
+    inquiry.begin();
+    const changed={...proposal,cause:'기존 전제와 호출자 변경 확인'};
+    assert.match(await inquiry.analyze(changed,plan),/caller.js/);
+    inspectFile(caller,'unrelated');
+    inquiry.begin();
+    assert.match(await inquiry.analyze(changed,plan),/Trace callers/);
+    inquiry.observe({name:'grep_search',args:{pattern:'foo'},meta:{truncated:true}},true);
+    inquiry.begin();
+    assert.match(await inquiry.analyze(changed,plan),/Trace callers/);
+    inquiry.observe({name:'grep_search',args:{pattern:'foo'}},true);
+    inquiry.begin();
+    assert.equal(await inquiry.analyze(changed,plan),null);
+    inquiry.steer('caller.js로 변경');
+    assert.match(await edit(),/Investigation/);
+  });
+  await t.test('진행 중 한 줄 및 일부 단계만 갱신해도 누락된 조사·구현·검증은 남고 완료 행은 유지',()=>{
+    const initial=applyPlanUpdate(null,{steps:freshSteps}).plan;
+    for(const update of [[0],[1],[2],[3],[4],[0,1],[1,3],[1,2,4]]){
+      const sparse=update.map(i=>({...initial.steps[i],status:'done'}));
+      const next=applyPlanUpdate(initial,{steps:sparse}).plan;
+      assert.deepEqual(next.steps.map(s=>s.id),initial.steps.map(s=>s.id));
+      assert.equal(next.steps.filter(s=>s.status==='in_progress').length,1);
+      assert.equal(next.steps.filter(s=>s.status==='done').length,update.length);
+      assert.deepEqual(applyPlanUpdate(next,{steps:sparse}).plan.steps,next.steps);
+    }
+    const active=applyPlanUpdate(initial,{steps:[{title:'관련 경로 추가 확인',status:'in_progress'}]}).plan;
+    assert.deepEqual(active.steps.slice(0,5).map(s=>s.title),freshSteps.map(s=>s.title));
+    assert.equal(active.steps[5].status,'in_progress');
+    assert.equal(active.steps.filter(s=>s.status==='in_progress').length,1);
+    assert.deepEqual(applyPlanUpdate(active,{steps:[active.steps[5]]}).plan.steps,active.steps);
+    const closed=applyPlanUpdate(initial,{advance:true}).plan;
+    assert.deepEqual(applyPlanUpdate(closed,{steps:[initial.steps[0]]}).plan.steps,closed.steps);
+    assert.notEqual(initial.steps[0].status,'done');
+  });
+  await t.test('계획의 일반 진행만 짧게 전달하고 전체 목록·검수 근거·거절 사유는 보존',async()=>{
+    const {executeAgentTool}=await local('agent');
+    const events=[],planState={plan:null};
+    const signal=AbortSignal.timeout(10000);
+    const send=args=>executeAgentTool('update_plan',args,workspacePath,signal,{
+      planState,sendEvent:(name,data)=>events.push({name,data:structuredClone(data)}),
+    });
+    const rows=Array.from({length:16},(_,i)=>({
+      id:String(i+1),title:'조사 및 구현 항목 '+(i+1),status:i?'pending':'in_progress',
+    }));
+    const initial=await send({steps:rows});
+    assert.equal(initial.retained,undefined);
+    const advanced=await send({advance:true});
+    assert.match(advanced.retained,/1\/16 done.*Current 2.*항목 2/);
+    assert.ok(advanced.retained.length<advanced.output.length/3);
+    assert.ok(advanced.output.includes('항목 16'));
+    assert.equal(events.at(-1).data.steps.length,16);
+    assert.equal(events.at(-1).data.steps[0].status,'done');
+    const update=await send({summary:'작업 중'});
+    assert.match(update.retained,/Current 2/);
+    const added=await send({append_steps:[{title:'최종 검사'}]});
+    assert.ok(!added.retained && added.output.includes('최종 검사'));
+    const partial=await send({steps:[{title:'한 단계만'}]});
+    assert.ok(!partial.retained && planState.plan.steps.length>=17 && partial.output.includes('최종 검사'));
+    const rejected=await send({append_steps:[{title:'최종 검사'}]});
+    assert.ok(!rejected.retained && rejected.meta.planRejected && rejected.output.includes('최종 검사'));
+    const approval=await send({ready_for_approval:true});
+    assert.ok(!approval.retained && planState.plan.readyForApproval);
+  });
+  await t.test('양 모드에서 조사 보고와 사용자 승인 요청의 충돌을 추가 열람 없이 정정하고 명시적 승인은 유지',async()=>{
+    const {executeAgentTool}=await local('agent');
+    const {createInvestigation}=await local('agentInvestigation');
+    const {createPlanWatch}=await local('agentPlan');
+    const signal=AbortSignal.timeout(10000);
+    const steps=['파일 조사','원인 판단','수정','테스트'].map((title,i)=>({title,id:String(i+1),status:i?'pending':'in_progress'}));
+    const investigation={targets:['unit.js'],sources:['unit.js','entry.js'],cause:'unit.js returns the unadjusted input',impact:'entry.js uses unit for each measurement',verification:'Check a representative conversion and rerun the suite.'};
+    for(const persistent of [false,true]){
+      const root=fs.mkdtempSync(path.join(tmp,'planflag-'));
+      fs.writeFileSync(path.join(root,'unit.js'),'export const unit = n => n;');
+      fs.writeFileSync(path.join(root,'entry.js'),"import {unit} from './unit.js'; export const sample=unit(12);");
+      const planState={plan:null},observedFiles=new Map(),watch=createPlanWatch(),readCache=new Map();
+      let checks=0;
+      const inquiry=createInvestigation({work:{requestedChange:true},root,roots:[root],goal:'unit.js 코드 수정',observed:observedFiles,readCache,persistent,signal,
+        review:async()=>{checks++;return null}});
+      const ctx={planState,inquiry,observedFiles,readCache};
+      const send=async(args)=>{
+        inquiry.begin();
+        const z=await executeAgentTool('update_plan',args,root,signal,ctx);
+        watch.observe({name:'update_plan',args,status:z.meta?.planRejected?'error':'done',meta:z.meta});
+        return z;
+      };
+      await send({steps});
+      inquiry.begin();
+      for(const file of investigation.sources){
+        const args={path:file};
+        const result=await executeAgentTool('read_file',args,root,signal,ctx);
+        inquiry.observe({name:'read_file',args,status:'done',...result},true);
+      }
+      const prior=structuredClone(planState.plan);
+      for(const update of [{investigation,ready_for_approval:true},{steps,investigation,ready_for_approval:true}]){
+        const rejected=await send(update);
+        assert.equal(rejected.meta?.planRejected,true);
+        assert.equal(rejected.meta?.planIssue,'format');
+        assert.equal(rejected.meta?.planApprovalConflict,true);
+        assert.match(rejected.output,/ready_for_approval/);
+        assert.doesNotMatch(rejected.output,/missing facts|Use read-only tools|Start a working plan/i);
+        assert.deepEqual(planState.plan,prior);
+        assert.equal(checks,0);
+      }
+      assert.equal(watch.evidenceGap,false);
+      assert.equal(watch.takeInspection(),false);
+      assert.equal(inquiry.view().files,2);
+      assert.ok(await inquiry.before('edit_file',{},['unit.js'],planState.plan));
+      const corrected=await send({investigation});
+      assert.equal(corrected.meta?.planRejected,undefined);
+      assert.equal(inquiry.view().phase,'ready');
+      assert.equal(checks,persistent?1:0);
+      inquiry.begin();
+      assert.equal(await inquiry.before('edit_file',{},['unit.js'],planState.plan),undefined);
+      const hold=await send({steps,ready_for_approval:true});
+      assert.equal(hold.meta?.planRejected,undefined);
+      assert.equal(planState.plan.readyForApproval,true);
+      assert.equal(fs.readFileSync(path.join(root,'unit.js'),'utf8'),'export const unit = n => n;');
+    }
+  });
+  await t.test('다른 구간에서 변경을 본 뒤 이전 바이트로 복원된 파일은 이전 캐시로 숨기지 않음',async()=>{
+    const {createInvestigation}=await local('agentInvestigation');
+    const {executeAgentTool}=await local('agent');
+    const root=fs.mkdtempSync(path.join(tmp,'ranges-')),file=path.join(root,'source.js');
+    const observed=new Map(),work={requestedChange:true},signal=AbortSignal.timeout(10000);
+    const inquiry=createInvestigation({work,root,roots:[root],observed,goal:'코드 오류 수정',signal});
+    const ctx={inquiry,observedFiles:observed,readCache:new Map()};
+    async function range(line){
+      inquiry.begin();
+      const args={path:'source.js',start_line:line,end_line:line};
+      const result=await executeAgentTool('read_file',args,root,signal,ctx);
+      inquiry.observe({name:'read_file',args,status:'done',...result},!result.meta.duplicateRead);
+      return result;
+    }
+    const saved='first\nsecond';
+    fs.writeFileSync(file,saved);
+    const a=await range(1);
+    fs.writeFileSync(file,'changed\nnewer');
+    assert.notEqual((await range(2)).meta.sha256,a.meta.sha256);
+    fs.writeFileSync(file,saved);
+    const b=await range(1);
+    assert.equal(b.meta.sha256,a.meta.sha256);
+    assert.match(b.output,/1: first/);
+    assert.ok((await range(1)).meta.duplicateRead);
+  });
+  {
+    const pathName='large-observation.txt',paged=[];
+    const call=[['read_file',{path:pathName}]];
+    fs.writeFileSync(path.join(workspacePath,pathName),('alpha '+'.'.repeat(235)+'\n').repeat(225));
+    await trial('일부만 전달된 페이지는 전체 파일을 본 것으로 캐시하지 않음',
+      'large-observation.txt 파일 첫 단어를 확인해줘.',
+      [checklist(),call,call,checklist(true),'alpha'],
+      '같은 범위를 다시 요청하면 생략된 본문 확인 경로 유지',
+      x=>complete(x)&&paged.length===2&&paged.every(m=>m.paged&&!m.duplicateRead&&!m.revalidated),
+      {onEvent(event,d){if(event==='tool_result'&&d.name==='read_file')paged.push(d.meta)}});
+    fs.unlinkSync(path.join(workspacePath,pathName));
+  }
+  await t.test('2MiB 초과 소스의 일부를 읽어도 전체 버전과 실제 조회 범위로 조사 및 재검증',async()=>{
+    const {createHash}=await import('node:crypto');
+    const {executeAgentTool}=await local('agent');
+    const {createInvestigation}=await local('agentInvestigation');
+    const base=fs.mkdtempSync(path.join(tmp,'large-'));
+    const text='export const price=1;\r\n'+'// 단가와 할인 계산\r\n'.repeat(105000);
+    const source=path.join(base,'large.js');
+    assert.ok(Buffer.byteLength(text)>2*1024*1024);
+    fs.writeFileSync(source,text);
+    const signal=AbortSignal.timeout(12000);
+    const ctx={readCache:new Map(),observedFiles:new Map()};
+    const inquiry=createInvestigation({root:base,roots:[base],goal:'코드 오류 수정',observed:ctx.observedFiles,work:{requestedChange:true},signal});
+    ctx.inquiry=inquiry;
+    const check=async()=>{
+      const args={path:'large.js',start_line:1,end_line:2};
+      const result=await executeAgentTool('read_file',args,base,signal,ctx);
+      inquiry.observe({name:'read_file',args,status:'done',...result},!result.meta.duplicateRead);
+      return result;
+    };
+    inquiry.begin();
+    const first=await check();
+    assert.ok(first.output.includes('2: // 단가와 할인 계산'));
+    assert.ok(!first.output.includes('3: // 단가'));
+    assert.equal(first.meta.sha256,createHash('sha256').update(text).digest('hex'));
+    assert.ok((await check()).meta.duplicateRead);
+    inquiry.observe({name:'grep_search',args:{pattern:'price'}},true);
+    inquiry.begin();
+    const report={...diagnosis()[0][1].investigation,targets:['large.js'],sources:['large.js']};
+    const plan={steps:[{title:'조사',status:'in_progress'}]};
+    assert.equal(await inquiry.analyze(report,plan),null);
+    fs.appendFileSync(source,'// a change outside the selected range\n');
+    assert.match(await inquiry.before('edit_file',{},['large.js'],plan),/changed/);
+    inquiry.begin();
+    const next=await check();
+    assert.notEqual(next.meta.sha256,first.meta.sha256);
+    assert.equal(next.meta.duplicateRead,undefined);
+    await assert.rejects(()=>executeAgentTool('read_file',{path:'large.js',start_line:1},base,AbortSignal.abort(),ctx),
+      e=>e.name==='AbortError');
+  });
+  await t.test('단일 작업 폴더 접두어는 조회 시에만 보정하고 실제 같은 이름의 하위 폴더 우선',async()=>{
+    const {executeAgentTool}=await local('agent');
+    const {resolveWorkspaceTarget}=await local('workspace');
+    const base=path.join(fs.mkdtempSync(path.join(tmp,'prefix-')),'sample');
+    fs.mkdirSync(base);
+    fs.writeFileSync(path.join(base,'a.js'),'root');
+    const signal=AbortSignal.timeout(10000);
+    const lookup=p=>executeAgentTool('read_file',{path:p},base,signal);
+    for(const p of ['sample/a.js','sample\\a.js','./sample/a.js']){
+      const found=await lookup(p);
+      assert.equal(found.meta.path,'a.js');
+      assert.ok(found.output.endsWith('root'));
+    }
+    for(const p of ['sample/a.js','sample/new.js','sample/../elsewhere.txt']){
+      assert.equal(resolveWorkspaceTarget([base],base,undefined,p).adjustedPath,p);
+      if(p!=='sample/a.js')assert.equal(resolveWorkspaceTarget([base],base,undefined,p,{readAlias:true}).readAlias,undefined);
+    }
+    fs.mkdirSync(path.join(base,'sample'));
+    await assert.rejects(()=>lookup('sample/a.js'),/ENOENT/);
+    fs.writeFileSync(path.join(base,'sample','a.js'),'nested');
+    const nested=await lookup('sample/a.js');
+    assert.equal(nested.meta.path,'sample/a.js');
+    assert.ok(nested.output.endsWith('nested'));
+  });
+  await t.test('project_inspect · 무설정 JS 내장 모듈을 식별하고 브라우저·사용자 설정과 실제 오류는 보존',async()=>{
+    // projectWorker runs outside the main thread's temporary import hooks.
+    const {inspectProject}=await import(pathToFileURL(path.join(repo,'server','projectTools.js')).href);
+    const dir=fs.mkdtempSync(path.join(tmp,'inferred-'));
+    const put=(file,text)=>fs.writeFileSync(path.join(dir,file),text);
+    const diagnose=async file=>{
+      const r=await inspectProject(dir,{operation:'diagnostics',path:file});
+      const report=JSON.parse(r.output);
+      assert.equal(!!r.meta.noEvidence,report.total>0);
+      assert.equal(r.meta.counts[0].count,report.total);
+      return report;
+    };
+    put('folder.cjs',"const path=require('path');path.basename('abc')");
+    put('codec.mjs',"import {Buffer} from 'node:buffer';import assert from 'node:assert/strict';assert.equal(Buffer.from('aa').length,2);");
+    put('bad.mjs',"import {notReal} from 'node:crypto';import typo from 'node:missing-native';import pkg from 'missing-library';\n/** @type {number} */\nconst wrong='text';");
+    put('view.js','document.title=process.version;');
+    const mixed=await diagnose();
+    assert.match(mixed.nodeTypes,/^bundled @types\/node /);
+    assert.deepEqual(mixed.items.filter(x=>x.path==='bad.mjs').map(x=>x.code).sort(),[2305,2307,2307,2322]);
+    assert.ok(mixed.items.some(x=>x.path==='view.js'&&/process/.test(x.message)));
+    assert.equal(mixed.items.some(x=>!['bad.mjs','view.js'].includes(x.path)),false);
+    assert.equal((await diagnose('codec.mjs')).total,0);
+    const local='node_modules/@types/node';
+    fs.mkdirSync(path.join(dir,local),{recursive:true});
+    put(local+'/index.d.ts',"declare module 'path' {export function custom(): number}");
+    const overridden=await diagnose('folder.cjs');
+    assert.equal(overridden.nodeTypes,'workspace');
+    assert.ok(overridden.items.some(d=>d.code===2339&&/basename/.test(d.message)));
+    put('jsconfig.json',JSON.stringify({compilerOptions:{module:'nodenext',target:'es2022',checkJs:true,types:[]}}));
+    const explicit=await diagnose('codec.mjs');
+    assert.equal(explicit.nodeTypes,undefined);
+    assert.ok(explicit.items.some(d=>d.code===2307&&/node:buffer/.test(d.message)));
+    await assert.rejects(()=>diagnose('../server/agent.js'),/outside workspace/);
+  });
+  for(const persistent of [false,true])await t.test((persistent?'Persistent':'일반')+' · 조사 중 진단에 실패해도 읽기 근거 유지, 수정·완료는 재검증',async()=>{
+    const {createInvestigation}=await local('agentInvestigation');
+    const {executeAgentTool}=await local('agent');
+    const {trackChecks}=await local('agentResults');
+    const root=fs.mkdtempSync(path.join(tmp,'diagnose-'));
+    const sources=['calendar.js','screen.js','calendar.spec.js'];
+    const report={targets:[sources[0]],sources,cause:'월 인덱스를 0부터 계산해 화면에 그대로 노출',
+      impact:'screen에서 달력의 월이 하나 작게 표시됨',verification:'calendar.spec.js의 경계값과 진단 결과 재검증'};
+    for(const origin of ['project_inspect','code_inspect','assert_state','changed']){
+      const changed=origin==='changed',name=changed?'project_inspect':origin;
+      for(const p of sources)fs.writeFileSync(path.join(root,p),p==='calendar.js'?'export const month=d=>d.getMonth()':"import {month} from './calendar.js';");
+      const plan={steps:[{id:'a',title:'조사',status:'in_progress'}]},reviews=[];
+      const ctx={readCache:new Map(),observedFiles:new Map(),planState:{plan}};
+      const failures={},signal=AbortSignal.timeout(10000);
+      const inquiry=ctx.inquiry=createInvestigation({root,roots:[root],work:{requestedChange:true},goal:'달력 버그 수정',
+        persistent,observed:ctx.observedFiles,readCache:ctx.readCache,signal,review:async e=>{reviews.push(e);return null}});
+      inquiry.begin();
+      for(const p of sources){
+        const result=await executeAgentTool('read_file',{path:p},root,signal,ctx);
+        inquiry.observe({name:'read_file',args:{path:p},status:'done',...result},true);
+      }
+      inquiry.begin();
+      const check=bad=>{
+        const assertion=name==='assert_state';
+        const args={path:sources[0],...(assertion?{check:'contains',text:'getMonth()+1'}:{operation:'diagnostics'})};
+        const meta=assertion?{asserted:!bad}:{diagnostics:bad?1:0,counts:[{config:null,count:bad?1:0}]};
+        const result={name,args,meta,status:bad?'error':'done'};
+        inquiry.observe(result,!bad);
+        trackChecks(failures,result,root);
+      };
+      check(true);
+      assert.equal(inquiry.view().files,3);
+      assert.equal(inquiry.diagnosticFinding,true);
+      assert.equal(inquiry.needsDiagnosis,true);
+      assert.equal(Object.keys(failures).length,1);
+      assert.ok(await inquiry.before('edit_file',{},['calendar.js'],plan));
+      inquiry.begin();
+      if(changed)fs.appendFileSync(path.join(root,'screen.js'),'\n// external change');
+      const outcome=await inquiry.analyze(report,plan);
+      if(changed){
+        assert.match(outcome,/changed.*screen\.js/i);
+        assert.equal(reviews.length,0);
+        continue;
+      }
+      assert.equal(outcome,null);
+      assert.equal(reviews.at(-1).checks.at(-1).outcome,'failed');
+      assert.equal(reviews.at(-1).checks.at(-1).name,name);
+      assert.equal(await inquiry.before('edit_file',{},['calendar.js'],plan),undefined);
+      assert.equal(Object.keys(failures).length,1);
+      inquiry.begin();
+      check(false);
+      assert.deepEqual(failures,{});
+      check(true);
+      assert.equal(inquiry.view().files,0); // once accepted, discard stale authority
+      assert.ok(await inquiry.before('edit_file',{},['calendar.js'],plan));
+    }
+  });
+  for(const persistent of [false,true])await t.test((persistent?'Persistent':'일반')+' · 수정 전 테스트 실패 시 원문·해시·시점과 재검증을 모두 요구',async()=>{
+    const {createInvestigation}=await local('agentInvestigation');
+    const {executeAgentTool}=await local('agent');
+    const {trackChecks}=await local('agentResults');
+    const root=fs.mkdtempSync(path.join(tmp,'reproduce-'));
+    const sources=['decode.js','pipeline.js','decode.test.js'];
+    const report={targets:[sources[0]],sources,cause:'빈 문자열을 정수로 변환하여 NaN 발생',impact:'pipeline 합계에 NaN이 전파됨',
+      verification:'빈 문자열 및 일반 숫자 입력에 대해 decode.test.js 재실행'};
+    for(const kind of ['same','source','target','removed','fold','timeout','post-write','post-approval']){
+      const plan={steps:[{id:'a',title:'조사',status:'in_progress'}]},reviews=[];
+      const ctx={readCache:new Map(),observedFiles:new Map(),planState:{plan}};
+      const failures={},signal=AbortSignal.timeout(10000);
+      const inquiry=ctx.inquiry=createInvestigation({root,roots:[root],work:{requestedChange:true},goal:'코드 오류 수정',
+        persistent,observed:ctx.observedFiles,readCache:ctx.readCache,signal,review:async e=>{reviews.push(e);return null}});
+      inquiry.begin();
+      for(const file of sources){
+        fs.writeFileSync(path.join(root,file),file==='decode.js'?'export const decode=s=>parseInt(s)':"import {decode} from './decode.js';");
+        const result=await executeAgentTool('read_file',{path:file},root,signal,ctx);
+        inquiry.observe({name:'read_file',args:{path:file},status:'done',...result},true);
+      }
+      inquiry.begin();
+      if(kind==='post-write'||kind==='post-approval'){
+        assert.equal(await inquiry.analyze(report,plan),null);
+        if(kind==='post-write')inquiry.observe({name:'edit_file',meta:{path:sources[0],fileChanged:true}},true);
+        inquiry.begin();
+      }
+      const failed={name:'run_tests',args:{tests:[sources[2]]},status:'error',
+        meta:{exitCode:1,testPassed:false,totals:{pass:2,fail:1},timedOut:kind==='timeout'}};
+      inquiry.observe(failed,false);
+      trackChecks(failures,failed,root);
+      assert.ok(await inquiry.before('edit_file',{},[sources[0]],plan));
+      assert.ok(await inquiry.analyze(report,plan)); // no same-response diagnosis
+      if(kind==='fold')ctx.readCache.clear();
+      if(kind==='removed')fs.unlinkSync(path.join(root,sources[1]));
+      if(kind==='source'||kind==='target'){
+        const file=path.join(root,sources[kind==='source'?1:0]);
+        const mtime=fs.statSync(file).mtime;
+        fs.writeFileSync(file,fs.readFileSync(file,'utf8').replace('decode','rename'));
+        fs.utimesSync(file,mtime,mtime);
+      }
+      inquiry.begin();
+      const result=await inquiry.analyze({...report,cause:'재현 테스트의 빈 문자열 분기에서 NaN 발생'},plan);
+      if(kind!=='same'){
+        assert.ok(result,kind);
+        if(kind==='source'||kind==='removed')assert.match(result,/pipeline\.js/);
+        if(kind==='target')assert.match(result,/decode\.js/);
+        assert.ok(await inquiry.before('edit_file',{},[sources[0]],plan));
+        continue;
+      }
+      assert.equal(result,null);
+      assert.equal(inquiry.recheckedSources,3);
+      assert.equal(inquiry.view().files,3);
+      inquiry.observe({name:'edit_file',meta:{path:sources[0],fileChanged:true,sha256:[...ctx.observedFiles.values()][0]}},true);
+      assert.equal(inquiry.needsVerification,true);
+      const diagnose=path=>inquiry.observe({name:'project_inspect',args:{operation:'diagnostics',path},status:'done'},true);
+      diagnose(sources[1]);
+      assert.equal(inquiry.needsVerification,true);
+      diagnose(sources[0]);
+      assert.equal(inquiry.needsVerification,false);
+      assert.ok(reviews.at(-1).sources.every(item=>item.unchangedOnDisk));
+      assert.equal(reviews.at(-1).checks.at(-1).outcome,'failed');
+      assert.equal(Object.keys(failures).length,1);
+      assert.equal(await inquiry.before('edit_file',{},[sources[0]],plan),undefined);
+      fs.appendFileSync(path.join(root,sources[1]),'\n// changed after review');
+      assert.match(await inquiry.before('edit_file',{},[sources[0]],plan),/changed/);
+    }
+  });
+  await t.test('Persistent 오류 보고 직후 재가동해도 재확인한 버전의 근거만 복원',async()=>{
+    const {createInvestigation}=await local('agentInvestigation');
+    const {executeAgentTool}=await local('agent');
+    const ids={sessionId:'rechecked-files',assistantId:'review-A',userId:'review-U'};
+    const job=openJob(ids);
+    const root=fs.mkdtempSync(path.join(tmp,'recheck-'));
+    const sources=['core.js','consumer.js'];
+    fs.writeFileSync(path.join(root,sources[0]),'export const foo=3;');
+    fs.writeFileSync(path.join(root,sources[1]),'import {foo} from "./core.js";');
+    job.data.config={model:'mock',workspacePath:root,workspacePaths:[root],limits:{}};
+    const work=job.data.state;
+    Object.assign(work,{requestedChange:true,workspace:root});
+    const review=[];
+    const opts={root,roots:[root],observed:new Map(),goal:'코드의 변수 값 오류 수정',readCache:new Map(),
+      persistent:true,signal:AbortSignal.timeout(10000),review:async e=>{review.push(e);return null}};
+    const inquiry=createInvestigation({...opts,work});
+    const plan={steps:[{id:'a',title:'조사',status:'in_progress'}]};
+    const report={...diagnosis()[0][1].investigation,sources,targets:['core.js']};
+    const inspect=async(p,rechecked)=>{
+      const result=await executeAgentTool('read_file',{path:p},root,opts.signal,{inquiry,readCache:opts.readCache,observedFiles:opts.observed});
+      const t={name:'read_file',status:'done',args:{path:p},...result};
+      assert.equal(!!t.meta.revalidated,rechecked);
+      inquiry.observe(t,true);
+      recordResult(work,t);
+    };
+    inquiry.begin();
+    for(const file of sources)await inspect(file,false);
+    inquiry.begin();
+    assert.equal(await inquiry.analyze(report,plan),null);
+    inquiry.steer('오류가 또 발생합니다.',true);
+    assert.ok(inquiry.needsRecheck);
+    inquiry.begin();
+    await inspect('consumer.js',true);
+    job.save(true);
+    const checkpoint=()=>pendingJobs().find(x=>x.sessionId===ids.sessionId);
+    let restored=createInvestigation({...opts,observed:new Map(),readCache:new Map(),work:checkpoint().state});
+    assert.equal(restored.view().files,1);
+    assert.equal(restored.needsRecheck,true);
+    restored.begin();
+    assert.match(await restored.analyze(report,plan),/core\.js/);
+    await inspect('core.js',true);
+    job.save(true);
+    const restoredJob=openJob({...ids,restored:checkpoint()});
+    restored=createInvestigation({...opts,observed:new Map(),readCache:new Map(),work:restoredJob.data.state});
+    restored.begin();
+    assert.equal(restored.view().files,2);
+    assert.equal(await restored.analyze(report,plan),null);
+    assert.ok(review.at(-1).sources.find(x=>x.path==='consumer.js').excerpt.includes('import {foo}'));
+    assert.equal(await restored.before('edit_file',{},['core.js'],plan),undefined);
+    fs.writeFileSync(path.join(root,'consumer.js'),'external change');
+    assert.match(await restored.before('edit_file',{},['core.js'],plan),/changed/);
+    job.close();
+    restoredJob.close();
+  });
+  for(const persistentMode of [false,true])await t.test((persistentMode?'Persistent':'일반')+' · 중간 제보 뒤 대상은 다시 읽고 검증된 참고 파일만 원문과 디스크 해시가 같을 때 재사용',async()=>{
+    const {createInvestigation}=await local('agentInvestigation');
+    const {executeAgentTool}=await local('agent');
+    const root=fs.mkdtempSync(path.join(tmp,'recheck-'));
+    const put=(file,text)=>fs.writeFileSync(path.join(root,file),text);
+    const targets=['price.js'],inputs=['caller.js','receipt.js','test.js'];
+    const all=[...targets,...inputs],signal=AbortSignal.timeout(12000);
+    const report={targets,sources:all.slice(0,3),cause:'price가 퍼센트를 그대로 뺌',
+      impact:'caller의 결제와 receipt의 금액에 영향',verification:'test.js에서 입력과 할인 결과를 비교'};
+    for(const failure of ['same','correction','drift','gone','fold','explicit','new-target','unapproved','diagnostic','failed-edit',
+        'repro','repro-drift','repro-fold','repro-new-target','repro-timeout','repro-explicit']){
+      report.cause='price가 퍼센트를 그대로 뺌';
+      put('price.js','export const price=(x,p)=>x-p;');
+      for(const f of [...inputs,'other.js'])put(f,"import {price} from './price.js';\nprice(100,10);");
+      const reviews=[],work={requestedChange:true,requiredReads:['test.js']};
+      const ctx={readCache:new Map(),observedFiles:new Map(),planState:{plan:{steps:[{title:'원인',status:'in_progress'}]}}};
+      const inquiry=ctx.inquiry=createInvestigation({root,roots:[root],work,goal:'price 오류 수정',persistent:persistentMode,signal,
+        observed:ctx.observedFiles,readCache:ctx.readCache,review:async data=>{reviews.push(data);return null}});
+      const lookup=async file=>{
+        const args={path:file};
+        const result=await executeAgentTool('read_file',args,root,signal,ctx);
+        inquiry.observe({name:'read_file',args,status:'done',...result},!result.meta.duplicateRead);
+        return result;
+      };
+      const submit=async (investigation=report)=>executeAgentTool('update_plan',{summary:'경로 검증',investigation},root,signal,ctx);
+      inquiry.begin();
+      for(const file of [...all,'other.js'])await lookup(file);
+      inquiry.begin();
+      assert.ok(!(await submit()).meta?.planRejected);
+      if(failure==='diagnostic'||failure==='failed-edit'){
+        const diagnostic=failure==='diagnostic';
+        inquiry.observe({name:diagnostic?'run_tests':'edit_file',status:'error',args:{path:'price.js'},
+          meta:diagnostic?{testPassed:false,exitCode:1}:{fileChanged:true}},false);
+        assert.equal(!!inquiry.refreshHint(),diagnostic);
+        report.cause='실패한 검사를 확인해 할인율 환산이 빠진 경로 재확인';
+      }else if(failure==='correction')inquiry.steer('정정. 할인율은 7%로 변경해줘.',false,true);
+      else inquiry.steer('여전히 오류가 발생합니다.',true,!failure.endsWith('explicit'));
+      const hint=inquiry.refreshHint();
+      if(failure.endsWith('explicit')||failure==='failed-edit')assert.equal(hint,'');
+      else{
+        assert.match(hint,/price\.js/);
+        assert.match(hint,/Reuse 3 prior/);
+        assert.doesNotMatch(hint,/other\.js/);
+      }
+      inquiry.begin();
+      if(failure==='drift')put('receipt.js','// edited outside worker');
+      const pending=await submit(); // still no fresh target
+      assert.ok(pending.meta.planRejected);
+      assert.match(pending.output,/price\.js/);
+      if(failure==='same'||failure==='diagnostic'||failure==='drift'){
+        assert.doesNotMatch(pending.output,/caller\.js|test\.js/);
+        if(failure==='drift'){
+          assert.match(pending.output,/receipt\.js/);
+          assert.match(pending.output,/2 other cited files/);
+        }else{
+          assert.doesNotMatch(pending.output,/receipt\.js/);
+          assert.match(pending.output,/3 other cited files/);
+        }
+        assert.ok(await inquiry.before('edit_file',{},['price.js'],ctx.planState.plan));
+      }
+      const fresh=await lookup('price.js');
+      assert.equal(fresh.meta.revalidated,true);
+      assert.ok((await submit()).meta?.planRejected); // same response
+      inquiry.begin();
+      if(failure.startsWith('repro')){
+        const failed={name:'run_tests',status:'error',args:{tests:['test.js']},
+          meta:{exitCode:1,testPassed:false,totals:{pass:1,fail:1},timedOut:failure==='repro-timeout'}};
+        inquiry.observe(failed,false);
+        assert.ok((await submit()).meta?.planRejected);
+        inquiry.begin();
+        if(failure==='repro'){
+          inquiry.observe(failed,false);
+          inquiry.begin();
+        }
+        if(failure==='repro-drift')put('receipt.js','// external change during test');
+        if(failure==='repro-fold')ctx.readCache.clear();
+        const r=await submit(failure==='repro-new-target'?{...report,targets:['caller.js']}:report);
+        if(failure==='repro'){
+          assert.equal(r.meta.recheckedSources,4);
+          assert.equal(reviews.at(-1).sources.filter(s=>s.unchangedOnDisk).length,4);
+          assert.equal(await inquiry.before('edit_file',{},targets,ctx.planState.plan),undefined);
+          put('test.js','// changed again after independent review');
+          assert.match(await inquiry.before('edit_file',{},targets,ctx.planState.plan),/changed/);
+        }else{
+          assert.ok(r.meta?.planRejected,failure);
+          assert.ok(await inquiry.before('edit_file',{},targets,ctx.planState.plan));
+        }
+        continue;
+      }
+      if(failure==='gone')fs.unlinkSync(path.join(root,'test.js'));
+      if(failure==='fold')ctx.readCache.clear();
+      const result=await submit(failure==='new-target'?{...report,targets:['caller.js']}:
+        failure==='unapproved'?{...report,sources:[...report.sources,'other.js']}:report);
+      if(failure!=='same'&&failure!=='diagnostic'&&failure!=='correction'){
+        assert.ok(result.meta?.planRejected,failure);
+        const gap={drift:'receipt.js',gone:'test.js',fold:'caller.js',explicit:'caller.js','new-target':'caller.js',unapproved:'other.js','failed-edit':'caller.js'}[failure];
+        assert.ok(result.output.includes(gap),result.output);
+        assert.match(await inquiry.before('edit_file',{},targets,ctx.planState.plan),/Investigation/);
+        continue;
+      }
+      assert.equal(result.meta.recheckedSources,3);
+      assert.equal(inquiry.view().files,4);
+      assert.equal(reviews.at(-1).sources.filter(s=>s.unchangedOnDisk).length,3);
+      assert.equal(await inquiry.before('edit_file',{},targets,ctx.planState.plan),undefined);
+      put('test.js','// changed after review');
+      assert.match(await inquiry.before('edit_file',{},targets,ctx.planState.plan),/changed/);
+    }
+  });
+  await t.test('검수 중복 비용 방지, 보완 근거와 실행 기록 전달, 파일 버전 변경 재검증',async()=>{
+    const {createInvestigation}=await local('agentInvestigation');
+    const {executeAgentTool}=await local('agent');
+    const dir=fs.mkdtempSync(path.join(tmp,'selective-'));
+    for(const f of ['calc.js','caller.js','fixture.js'])fs.writeFileSync(path.join(dir,f),
+      ('// fixture body '.repeat(8)+'\n').repeat(16)+'export const foo=7;');
+    const previous={count:7,events:[{attempt:1,submittedSteps:[{title:'legacy or client data'}]}]};
+    const opts={work:{workspace:dir,requestedChange:true,planValidation:previous},root:dir,roots:[dir],goal:'코드 수정',observed:new Map(),
+      readCache:new Map(),signal:AbortSignal.timeout(10000),persistent:true};
+    const seen=[];
+    const inquiry=createInvestigation({...opts,review:async e=>{
+      seen.push(e);
+      return seen.length===1?'Check caller.js current output.':null;
+    }});
+    const plan={steps:[{title:'조사',status:'in_progress'}]};
+    const request={...diagnosis()[0][1].investigation,targets:['calc.js'],sources:['caller.js','fixture.js']};
+    const lookup=async p=>{
+      const args={path:p};
+      const t=await executeAgentTool('read_file',args,dir,opts.signal,{readCache:opts.readCache,observedFiles:opts.observed,inquiry});
+      inquiry.observe({name:'read_file',...t,args,status:'done'},!t.meta.duplicateRead);
+      return t;
+    };
+    inquiry.begin();
+    const missing=await inquiry.analyze(request,plan);
+    assert.match(missing,/Cite file paths only/);
+    for(const p of [...request.targets,...request.sources])assert.ok(missing.includes(p));
+    for(const p of [...request.targets,...request.sources])await lookup(p);
+    inquiry.observe({name:'grep_search',args:{pattern:'foo'}},true);
+    inquiry.observe({name:'run_powershell',status:'error',meta:{investigationRequired:true}},false);
+    inquiry.observe({name:'run_powershell',args:{command:'git status'},status:'done',
+      meta:{exitCode:0},output:'diagnostic output must stay private'},true);
+    inquiry.begin();
+    assert.match(await inquiry.analyze(request,plan),/Review needs more/);
+    assert.deepEqual(seen[0].checks.map(c=>c.outcome),['not_executed','passed']);
+    assert.deepEqual(seen[0].planValidation,{fromStart:false});
+    assert.ok(!JSON.stringify(seen[0]).includes('legacy or client data'));
+    assert.ok(!JSON.stringify(seen[0]).includes('diagnostic output must stay private'));
+    assert.equal(inquiry.view().files,3);
+    inquiry.begin();
+    assert.match(await inquiry.analyze(request,plan),/Review needs more/);
+    assert.equal(seen.length,1);
+    assert.match(await inquiry.before('write_file',{},['calc.js'],plan),/Investigation/);
+    const wrongSource=await inquiry.analyze({...request,sources:[...request.sources,'grep_search']},plan);
+    assert.match(wrongSource,/grep_search.*tracks tool results separately/);
+    assert.equal(inquiry.view().files,3);
+    assert.equal(seen.length,1);
+    inquiry.begin();
+    const short=await lookup('caller.js');
+    assert.equal(short.meta.revalidated,true);
+    assert.doesNotMatch(short.output,/fixture body/);
+    assert.ok(short.output.length<200);
+    inquiry.begin();
+    assert.equal(await inquiry.analyze(request,plan),null);
+    assert.equal(seen.length,2);
+    assert.ok(seen[1].sources.find(f=>f.path==='caller.js').excerpt.includes('fixture body'));
+    assert.equal(await inquiry.before('write_file',{},['calc.js'],plan),undefined);
+    fs.writeFileSync(path.join(dir,'caller.js'),'external change');
+    assert.match(await inquiry.before('write_file',{},['calc.js'],plan),/changed/);
+    assert.equal(inquiry.view().files,0);
+    inquiry.begin();
+    assert.match((await lookup('caller.js')).output,/external change/);
+    assert.equal((await lookup('fixture.js')).meta.revalidated,true);
+    assert.equal((await lookup('calc.js')).meta.revalidated,true);
+    assert.equal((await lookup('calc.js')).meta.duplicateRead,true);
+    assert.equal(inquiry.view().files,3);
+    // A real final-review gap can request a fresh observation. A disk read
+    // is mandatory, but unchanged bytes still in context need no second copy.
+    inquiry.refreshObservations();
+    inquiry.begin();
+    assert.equal((await lookup('calc.js')).meta.revalidated,true);
+    assert.equal((await lookup('calc.js')).meta.duplicateRead,true);
+    fs.writeFileSync(path.join(dir,'fixture.js'),'changed during review');
+    assert.match((await lookup('fixture.js')).output,/changed during review/);
+    opts.readCache.clear();
+    assert.match((await lookup('calc.js')).output,/fixture body/);
+  });
+  await t.test('새 코드 생성, 도구별 사전 조사, 독립 검수 거절과 재조사',async()=>{
+    const {createInvestigation,changePaths}=await local('agentInvestigation');
+    const root=fs.mkdtempSync(path.join(tmp,'new-code-'));
+    const plan={steps:[{status:'in_progress'}]};
+    let count=0;
+    const inquiry=createInvestigation({work:{},root,roots:[root],goal:'기능 추가',persistent:true,observed:new Map(),
+      readCache:new Set(),signal:AbortSignal.timeout(10000),review:async data=>{
+        assert.deepEqual(data.targetState,[{path:'demo.js',kind:'absent'}]);
+        assert.equal(data.searches[0].sample,'empty directory');
+        return ++count===1?'Check the destination again.':null;
+      }});
+    const proposal={...diagnosis()[0][1].investigation,sources:[]};
+    inquiry.begin();
+    assert.match(await inquiry.analyze(proposal,plan),/list_directory/);
+    assert.match(await inquiry.before('desktop_click',{},[],plan),/screen/);
+    inquiry.observe({name:'desktop_screenshot'},true);
+    assert.match(await inquiry.before('desktop_click',{},[],plan),/prior response/);
+    assert.deepEqual(changePaths('apply_edits',{preview_only:true,edits:[{path:'demo.js'}]}),[]);
+    const command={command:'Set-Content -Path "demo.js" foo'};
+    assert.deepEqual(changePaths('run_powershell',command),['demo.js']);
+    assert.match(await inquiry.before('run_powershell',command,['demo.js'],plan),/Investigation/);
+    assert.equal(await inquiry.before('run_powershell',{command:'git status'},[],plan),undefined);
+    for(const pass of [false,true]){
+      inquiry.begin();
+      inquiry.observe({name:'list_directory',args:{path:'.'},output:'empty directory'},true);
+      inquiry.begin();
+      const result=await inquiry.analyze(proposal,plan);
+      if(!pass){
+        assert.match(result,/Review needs/);
+        assert.match(await inquiry.before('write_file',{},['demo.js'],plan),/Investigation/);
+      }else assert.equal(result,null);
+    }
+    assert.equal(count,2);
+    assert.match(await inquiry.before('desktop_click',{},[],plan),/screen/);
+    inquiry.observe({name:'desktop_screenshot'},true);
+    inquiry.begin();
+    assert.equal(await inquiry.before('desktop_click',{},[],plan),undefined);
+    assert.equal(await inquiry.before('write_file',{},['demo.js'],plan),undefined);
+    fs.writeFileSync(path.join(root,'demo.js'),'external');
+    assert.match(await inquiry.before('write_file',{},['demo.js'],plan),/changed/);
+  });
   await trial('구문 오류 미해결','demo.js를 수정하고 문법 검사를 해줘.',
-    [checklist(),jsWrite('const foo = ;'),inspect,checklist(true),claim,claim],'오류 보류',x=>held(x)&&x.note.includes('code_inspect'));
+    [checklist(),...trace,jsWrite('const foo = ;'),inspect,checklist(true),claim,claim],'오류 보류',x=>held(x)&&x.note.includes('code_inspect'));
   await trial('구문 오류 해결 후 재검사','demo.js를 수정하고 문법 검사를 해줘.',
-    [checklist(),jsWrite('const foo = ;'),inspect,jsWrite('const foo = 1;'),inspect,checklist(true),claim],'검사 통과 후 완료',complete);
+    [checklist(),...trace,jsWrite('const foo = ;'),inspect,jsWrite('const foo = 3;'),
+      [...readDemo,...refs],diagnosis('진단 결과 foo 대입문의 우변 누락'),'INV_OK',jsWrite('const foo = 1;'),inspect,checklist(true),claim],'실패 직후 수정 차단, 재조사 및 검수 뒤 통과',x=>complete(x)&&x.tools.includes('write_file/error')&&
+      x.plans.some(p=>p?.investigation?.phase==='recheck')&&x.plan.investigation.phase==='verify');
   await trial('검수 길이 초과 시 검수만 재시도',prompt,[...normal,'REVIEW_LIMIT','REVIEW_LIMIT','REVIEW_PASS'],
     '작업 재실행 없이 검수 출력 확장',x=>x.verified && x.tools.filter(t=>t==='write_file/done').length===1 &&
       x.reviewCount===3 && reviewLimits.slice(-3).join(',')==='16384,65536,262144',
@@ -725,6 +2190,9 @@ await test('VeniceWeb agent harness', async t => {
     assert.deepEqual(explicitFileGoals(prompt,[{text:'정정: a.txt 대신 b.txt 파일의 내용을 new로 수정해줘.'}]).map(f=>f.path),['b.txt']);
     assert.deepEqual(explicitFileGoals(prompt,[{text:'a.txt 수정은 취소해줘.'}]),[]);
     assert.equal(taskScope(['테스트는 실행하지 마.']).needTests,false);
+    assert.deepEqual(taskScope(['a.txt랑 b.txt를 읽고 c.txt에 정리해줘.']).requiredReads,['a.txt','b.txt']);
+    assert.deepEqual(taskScope(['a.txt와 b.txt를 비교해 c.txt에 정리해줘.']).requiredReads,['a.txt','b.txt']);
+    assert.deepEqual(taskScope(['a.js는 절대 수정하지 마. b.js는 손대지 마.']).protectedFiles,['a.js','b.js']);
     for(const s of ['수정하고 npm test로 검증해줘.','pytest를 실행해줘.','node --test 실행해줘.','a.test.mjs를 실행해줘.'])
       assert.equal(requiresTestRun(s),true,s);
   });

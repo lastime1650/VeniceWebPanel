@@ -158,7 +158,7 @@ export const api = {
   getRuntimeState: () =>
     requestJson<{ maxConcurrent: number; active: number; sessions: RuntimeSessionView[] }>('/api/runtime/state', {signal:AbortSignal.timeout(5000)}),
   runtimeEnqueue: (sessionId: string, body: { text: string; attachments?: any[]; config?: Record<string, any>;
-    delivery?: 'next' | 'now'; runId?: string; queuedId?: string; approvePlan?: {createdAt?:string; updatedAt?:string} }) =>
+    delivery?: 'steer'; runId?: string; approvePlan?: {createdAt?:string; updatedAt?:string} }) =>
     requestJson<{ ok: boolean; queued: number; running: boolean; midTurn?:boolean; id?:string }>(
       `/api/runtime/sessions/${encodeURIComponent(sessionId)}/messages`,
       { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }

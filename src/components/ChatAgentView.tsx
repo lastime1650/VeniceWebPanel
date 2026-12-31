@@ -675,7 +675,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const [bgMode, setBgMode] = useState(false);
   const [draftPersistent, setDraftPersistent] = useState(false);
   const [draftLimits, setDraftLimits] = useState<PersistentLimits>({});
-  const steeringBusy = useRef(false);
+  const steeringQueue = useRef(new Map<string, { text: string; attachments: Attachment[] }[]>());
   const localStreamingIdRef = useRef<string | null>(null);
   // runId of a turn whose stream broke while offline: the server is told once we are back
   const pendingDetachRef = useRef<string | null>(null);
@@ -754,15 +754,20 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     // From a notification: open that session (fetching the list if it is not loaded yet) and/or a panel.
     if (incomingPayload.openSessionId) {
       const id = incomingPayload.openSessionId;
-      if (sessions.some((s) => s.id === id)) {
-        setActiveSessionId(id);
-        openedByPayload.current = switching;
-      } else
+      const select = (session?: ChatSession) => {
+        if (!session) return;
+        setActiveSessionId(session.id);
+        if (session.model) setModelId(session.model);
+      };
+      const target = sessions.find((s) => s.id === id);
+      openedByPayload.current = switching;
+      if (target) select(target);
+      else
         api
           .getSessions()
           .then((list) => {
             adoptList(list);
-            if (list.some((s) => s.id === id)) setActiveSessionId(id);
+            select(list.find((s) => s.id === id));
           })
           .catch(() => {});
     }
@@ -1241,6 +1246,11 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   // Messages that wait for their own turn, behind the running one or for a free slot
   const waitingTurns = (activeSession && runtime[activeSession.id]?.waiting) || [];
   const draftReady = Boolean(input.trim() || attachments.length);
+  const canSteer = Boolean(turnInput || livePersistent);
+  const deliveryHint = turnInput?.stage === 'approval' ? '승인 카드에서 선택한 뒤 새 지시를 확인합니다'
+    : turnInput?.stage === 'question' ? '질문 카드에 답하면 새 지시를 확인합니다'
+    : turnInput?.stage === 'tool' ? '진행 중인 작업을 마친 뒤 반영합니다'
+    : '현재 작업을 이어가며 순서대로 반영합니다';
   const saveLimits = (value: PersistentLimits) => {
     if (!activeSession) { setDraftLimits(value); return; }
     const updated = { ...activeSession, persistentLimits: value };
@@ -2125,7 +2135,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       // What was typed or attached while this was on its way belongs to the next message
       clearSent(target.id, clearInput ? text : null, keepAttachments ? [] : activeAttachments);
       showToast(
-        r.midTurn ? '다음 모델 요청에 반영합니다.' : r.queued > 0 ? `대기열에 넣었어요 (${r.queued}번째). 앞선 작업이 끝나면 실행해요.` : '백그라운드에서 실행을 시작했습니다. 창을 닫아도 계속됩니다.',
+        r.midTurn ? '진행 중인 작업에 메시지를 보냈습니다.' : r.queued > 0 ? `대기열에 넣었어요 (${r.queued}번째). 앞선 작업이 끝나면 실행해요.` : '백그라운드에서 실행을 시작했습니다. 창을 닫아도 계속됩니다.',
         'success'
       );
     } catch (err: any) {
@@ -2170,13 +2180,13 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
 
   const handleSend = async (
     overrideText?: string,
-    opts?: { baseMessages?: ChatMessage[]; attachmentsOverride?: Attachment[]; planModeOverride?: boolean; delivery?: 'next' | 'now'; queuedId?:string }
+    opts?: { baseMessages?: ChatMessage[]; attachmentsOverride?: Attachment[]; planModeOverride?: boolean }
   ) => {
     if(compacting)return;
     const activeAttachments = opts?.attachmentsOverride ?? attachments;
     const text = (overrideText ?? input).trim();
     const compactCommand = /^\/compact(?:\s+([\s\S]+))?$/i.exec(text);
-    if (compactCommand && !opts?.queuedId && activeAttachments.length === 0) {
+    if (compactCommand && activeAttachments.length === 0) {
       // "/compact 700000" (70만, 700k, off, auto): this session's automatic compaction threshold, nothing is compacted now
       const threshold = parseCompactThreshold(compactCommand[1]);
       if (threshold !== undefined) {
@@ -2195,50 +2205,54 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       showToast('파일을 올리는 중이에요. 끝나면 보내 주세요.', 'info');
       return;
     }
-    if (!text && activeAttachments.length === 0 && !opts?.queuedId) return;
+    if (!text && activeAttachments.length === 0) return;
     if (opts?.baseMessages && activeSession && (turnInput || livePersistent || isRuntimeActive(runtime[activeSession.id]))) {
       showToast('이 세션이 실행 중이에요. 끝나거나 멈춘 뒤 다시 생성할 수 있어요.', 'info');
       return;
     }
     const effectivePlanMode = opts?.planModeOverride ?? planMode;
-    if (activeSession && turnInput) {
-      if (steeringBusy.current) return;
-      steeringBusy.current = true;
-      const now = opts?.delivery === 'now';
-      const sid = activeSession.id;
-      setStreamError('');
-      try {
-        await api.runtimeEnqueue(sid, {
-          text: opts?.queuedId ? '' : text, runId:turnInput.runId,
-          queuedId:opts?.queuedId, delivery:now?'now':'next',
-          attachments: !opts?.queuedId && activeAttachments.length ? activeAttachments : undefined,
-        });
-        if (!opts?.queuedId) clearSent(sid, overrideText === undefined ? text : null, opts?.attachmentsOverride ? [] : activeAttachments);
-        // Pending messages and delivered directives appear inline. A bottom
-        // toast here would intercept a second press of Queue, Send now or Stop.
-      } catch(err:any) {
-        setStreamError(err.message || '메시지를 전달하지 못했습니다.');
-      } finally {
-        steeringBusy.current = false;
-        if (!runtimeConnected) void refreshRuntime(sid).catch(()=>{});
-      }
-      return;
-    }
-    if (opts?.delivery==='now') return;
-    if (livePersistent && activeSession) {
-      if (steeringBusy.current) return;
-      if (activeAttachments.length) {
+    if (activeSession && (turnInput || livePersistent)) {
+      if (!turnInput && activeAttachments.length) {
         showToast('실행 중에는 텍스트 지시만 전송할 수 있습니다. 첨부 파일은 입력창에 유지됩니다.', 'info');
         return;
       }
-      steeringBusy.current = true;
+      const sid = activeSession.id;
+      const key = JSON.stringify([sid, turnInput?.runId ?? livePersistent?.id]);
+      const pending = steeringQueue.current.get(key);
+      const message = { text, attachments: activeAttachments };
+      // Clear only this submission. The user can type and send the next one
+      // while the previous HTTP response is still in flight.
+      clearSent(sid, overrideText === undefined ? text : null, opts?.attachmentsOverride ? [] : activeAttachments);
+      if (pending) {
+        pending.push(message);
+        return;
+      }
+      const batch = [message];
+      steeringQueue.current.set(key, batch);
+      setStreamError('');
       try {
-        await api.runtimeSteer(activeSession.id, livePersistent.id, text);
-        if (overrideText === undefined) clearSent(activeSession.id, text, []);
-        showToast('현재 작업에 전달했습니다. 다음 실행 전에 반영합니다.', 'success');
-      } catch (err: any) {
-        setStreamError(err.message || '지시를 전달하지 못했습니다.');
-      } finally { steeringBusy.current = false; }
+        while (batch.length) {
+          const head = batch[0];
+          if (turnInput) {
+            await api.runtimeEnqueue(sid, {
+              text: head.text, runId: turnInput.runId, delivery: 'steer',
+              attachments: head.attachments.length ? head.attachments : undefined,
+            });
+          } else if (livePersistent) {
+            await api.runtimeSteer(sid, livePersistent.id, head.text);
+          }
+          batch.shift();
+        }
+      } catch(err:any) {
+        // Do not send a correction out of order or retry it on another run.
+        putBack(sid, batch.map(m=>m.text).filter(Boolean).join('\n\n'), batch.flatMap(m=>m.attachments));
+        const reason = err.message || '메시지를 전달하지 못했습니다.';
+        if (activeIdRef.current === sid) setStreamError(reason);
+        else showToast(reason, 'error');
+      } finally {
+        steeringQueue.current.delete(key);
+        if (!runtimeConnected) void refreshRuntime(sid).catch(()=>{});
+      }
       return;
     }
     // A local stream runs in another session: send this one through the server runtime, in parallel
@@ -4261,10 +4275,10 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
         },
         { type: 'separator' },
         {
-          label: '지금 전송',
+          label: canSteer ? '메시지 전달' : '전송',
           icon: Send,
           shortcut: 'Enter',
-          disabled: streamingHere || (!input.trim() && attachments.length === 0),
+          disabled: (streamingHere && !canSteer) || !draftReady,
           onSelect: () => handleSend(),
         },
         {
@@ -5877,9 +5891,9 @@ UUID: ${s.id}`}
                               },
                             },
                             {
-                              label: '바로 전송하기',
+                              label: canSteer ? '메시지 전달' : '전송',
                               icon: Send,
-                              disabled: streamingHere,
+                              disabled: streamingHere && !canSteer,
                               onSelect: () => handleSend(card.prompt),
                             },
                             {
@@ -5993,9 +6007,8 @@ UUID: ${s.id}`}
             {activeSession && pendingInputs.length > 0 && (
               <WaitingMessages
                 items={pendingInputs}
-                hint="다음 모델 요청 때 전달"
-                onSendNow={() => void handleSend('', { delivery: 'now', queuedId: pendingInputs[0].id })}
-                sendNowLabel={draftReady ? '대기열만 지금 전달' : '지금 전달하기'}
+                midTurn
+                hint={deliveryHint}
                 onCancel={(id) => void cancelWaiting(activeSession.id, id)}
                 busy={cancelling}
               />
@@ -6286,7 +6299,7 @@ UUID: ${s.id}`}
                 enterKeyHint={touchInput ? 'enter' : 'send'}
                 placeholder={
                   suggestionText ||
-                  (turnInput ? (touchInput ? '다음 응답에 추가할 내용…' : 'Enter로 다음 응답에 추가 · 지금 전달하기로 즉시 반영') : livePersistent ? '실행 중인 작업에 질문하거나 지시를 추가하세요…' : mode === 'agent'
+                  (canSteer ? '진행 중인 작업에 질문하거나 지시를 추가하세요…' : mode === 'agent'
                     ? isDesktop ? '에이전트에게 지시하세요... (@파일/@git-diff/@browser · /compact /review /init-agents)' : '에이전트에게 지시하세요… (@ 파일, / 명령)'
                     : !isDesktop ? '무엇이든 물어보세요… (@ 참조, / 명령)' : 'Venice AI에게 무엇이든 물어보세요... (@memory @vault · /compact /arena /voice)')
                 }
@@ -6376,7 +6389,7 @@ UUID: ${s.id}`}
                       onClick={() => setBgMode((v) => !v)}
                       aria-pressed={bgMode}
                       aria-label="백그라운드 실행"
-                      title="백그라운드 실행: 서버에서 실행되어 창을 닫아도 계속되고, 실행 중이면 대기열에 쌓입니다"
+                      title="서버에서 실행해 창을 닫아도 계속됩니다. 실행 중인 작업에 메시지를 전달할 수 있습니다."
                       iconPosition="start"
                       icon={<Layers />}
                       className={`${bgMode ? GLASS_ON.sky : GLASS_QUIET} !text-xs max-2xl:w-8 max-2xl:!px-0`}
@@ -6510,19 +6523,11 @@ UUID: ${s.id}`}
                   />
                   {/* 전송 = 이 화면의 주 동작: 칠한 유리 (전송 중엔 같은 자리의 빨간 중지 유리).
                       onClick 은 Promise 를 돌려주지 않음 — 돌려주면 유리 버튼이 응답이 끝날 때까지 '대기' 상태로 잠김 */}
-                  {turnInput && draftReady && (
-                    <GlassButton size="sm" material="tinted" onClick={()=>{void handleSend(undefined,{delivery:'now'})}}
-                      title="현재 모델 생성을 멈추고 메시지를 즉시 반영합니다. 진행 중인 도구는 끝난 뒤 반영합니다."
-                      className="bg-emerald-700 text-white !text-xs">지금 전달하기</GlassButton>
-                  )}
-                  {streamingHere && turnInput && (
-                    <GlassButton size="sm" material="tinted" onClick={()=>{void handleSend()}} icon={<Layers />}
-                      title="현재 응답이 끝나면 다음 모델 요청에 반영합니다" disabled={!draftReady}
-                      className="bg-indigo-500 text-white !text-xs">대기열</GlassButton>
-                  )}
-                  {streamingHere && !turnInput && livePersistent && input.trim() && (
-                    <GlassButton size="sm" material="tinted" onClick={() => { void handleSend(); }} icon={<Send />}
-                      disabled={attachments.length > 0} className="bg-emerald-700 text-white !text-xs">지시 전달</GlassButton>
+                  {streamingHere && canSteer && (
+                    <GlassButton size="sm" material="tinted" onClick={()=>{void handleSend()}}
+                      title="현재 작업을 유지하며 질문이나 지시를 전달합니다" icon={<Send />} iconPosition="start"
+                      disabled={!draftReady || (!turnInput && attachments.length > 0)}
+                      className="bg-indigo-500 text-white !text-xs">메시지 전달</GlassButton>
                   )}
                   {streamingHere ? (
                     <GlassButton
@@ -6547,7 +6552,7 @@ UUID: ${s.id}`}
                       disabled={!input.trim() && attachments.length === 0}
                       iconPosition="start"
                       icon={
-                        (mode === 'agent' && bgMode) || (activeSession && isRuntimeActive(runtime[activeSession.id])) ? (
+                        !canSteer && ((mode === 'agent' && bgMode) || (activeSession && isRuntimeActive(runtime[activeSession.id]))) ? (
                           <Layers />
                         ) : (
                           <Send />
@@ -6555,7 +6560,7 @@ UUID: ${s.id}`}
                       }
                       className="bg-indigo-500 text-white !text-xs"
                     >
-                      {turnInput ? '대기열' : livePersistent ? '지시 전달' : activeSession && isRuntimeActive(runtime[activeSession.id]) ? '대기열' : '전송'}
+                      {canSteer ? '메시지 전달' : activeSession && isRuntimeActive(runtime[activeSession.id]) ? '작업 예약' : '전송'}
                     </GlassButton>
                   )}
                 </div>
@@ -7281,7 +7286,7 @@ const MessageBubble = React.memo(function MessageBubble({
         )}
 
         {msg.chatReconciled && !isStreaming && (
-          <p className="m-0 text-xs text-slate-500">입력 표에서 조건에 맞는 행을 다시 집계해 모델의 결과를 보정했습니다.</p>
+          <p className="m-0 text-xs text-slate-500">서버가 요청과 원자료를 대조해 응답을 보정했습니다.</p>
         )}
         {msg.chatWarning && !isStreaming && (
           <p role="status" className="m-0 text-xs text-amber-600 dark:text-amber-200">{msg.chatWarning}</p>
@@ -7362,18 +7367,21 @@ const DeliveredInputs: React.FC<{ inputs: Directive[] }> = ({ inputs }) => {
     return nameOf(from) || shortId(from);
   };
   return (
-  <div className="space-y-2">
-    {inputs.map((d) => (
-      <div key={d.id} className="ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-xl border border-emerald-400/20 bg-emerald-950/30 px-3 py-2 text-sm">
-        <span className="text-emerald-300 text-xs mr-2">
-          {d.origin === 'event' ? '세션 보고' : d.origin === 'parent' ? '세션 메시지' : d.origin === 'system' ? '알림' : '추가 지시'}
-          {sender(d) ? ` · ${d.origin === 'event' || d.origin === 'parent' ? '보낸 세션 ' : ''}${sender(d)}` : ''}
-        </span>
-        {d.text}
-        {d.attachmentNames?.length ? <span className="ml-1.5 text-xs">{d.attachmentNames.join(', ')}</span> : null}
-      </div>
-    ))}
-  </div>
+    <div className="space-y-2">
+      {inputs.map((d) => (
+        <div key={d.id} className="space-y-2">
+          <div className="ml-auto max-w-[85%] whitespace-pre-wrap break-words rounded-xl border border-emerald-400/20 bg-emerald-950/30 px-3 py-2 text-sm">
+            <span className="text-emerald-300 text-xs mr-2">
+              {d.origin === 'event' ? '세션 보고' : d.origin === 'parent' ? '세션 메시지' : d.origin === 'system' ? '알림' : '전달됨'}
+              {sender(d) ? ` · ${d.origin === 'event' || d.origin === 'parent' ? '보낸 세션 ' : ''}${sender(d)}` : ''}
+            </span>
+            {d.text}
+            {d.attachmentNames?.length ? <span className="ml-1.5 text-xs">{d.attachmentNames.join(', ')}</span> : null}
+          </div>
+          {d.reply && <div role="status" className="whitespace-pre-wrap break-words text-sm leading-relaxed text-slate-100">{d.reply}</div>}
+        </div>
+      ))}
+    </div>
   );
 };
 
@@ -7518,7 +7526,7 @@ const ToolCard: React.FC<{
     if (result === 'ok') setSent(decision);
   };
   const awaiting = tool.status === 'approval';
-  const statusText = awaiting && expired ? '만료됨' : TOOL_STATUS_TEXT[tool.status] || tool.status;
+  const statusText = tool.meta?.deferred ? '실행 보류' : awaiting && expired ? '만료됨' : TOOL_STATUS_TEXT[tool.status] || tool.status;
 
   const summary =
     tool.args?.path ||
@@ -7544,7 +7552,7 @@ const ToolCard: React.FC<{
       className={`rounded-xl border overflow-hidden ${
         awaiting && !expired
           ? 'bg-amber-500/[0.07] border-amber-500/40'
-          : awaiting && expired
+          : (awaiting && expired) || tool.meta?.deferred
           ? 'bg-slate-500/[0.06] border-slate-400/30'
           : tool.status === 'error' || tool.status === 'rejected'
           ? 'bg-rose-500/[0.06] border-rose-500/30'
@@ -7575,7 +7583,7 @@ const ToolCard: React.FC<{
           </span>
         )}
         {tool.meta?.paged && <span className="text-[10px] text-amber-300">긴 결과 · 구간 조회</span>}
-        {tool.meta?.interruptedByUser && <span className="text-[10px] text-amber-300">바로 전송으로 중단</span>}
+        {tool.meta?.interruptedByUser && <span className="text-[10px] text-amber-300">이전 요청 중단</span>}
         {tool.meta?.timedOut ? <span className="text-[10px] text-rose-300">시간 초과</span>
           : tool.meta?.exitCode != null && <span className="text-[10px] text-slate-400">종료 {tool.meta.exitCode}</span>}
         {tool.meta?.visionAttached && (
@@ -7597,8 +7605,8 @@ const ToolCard: React.FC<{
             </span>
           )}
           {tool.status === 'done' && <Check aria-hidden className="w-3.5 h-3.5 text-emerald-400" />}
-          {(tool.status === 'error' || tool.status === 'rejected') && <X aria-hidden className="w-3.5 h-3.5 text-rose-400" />}
-          {!awaiting && <span className="sr-only">{statusText}</span>}
+          {!tool.meta?.deferred && (tool.status === 'error' || tool.status === 'rejected') && <X aria-hidden className="w-3.5 h-3.5 text-rose-400" />}
+          {!awaiting && <span className={tool.meta?.deferred ? 'text-[11px] text-slate-300' : 'sr-only'}>{statusText}</span>}
         </span>
         {expanded ? (
           <ChevronDown aria-hidden className="w-3.5 h-3.5 text-slate-500 shrink-0" />

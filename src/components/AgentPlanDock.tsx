@@ -4,9 +4,10 @@
 // 계획 도우미 함수(planIsFinished 등)는 TaskPlanDock 의 것을 그대로 쓴다.
 import React, { useEffect, useRef } from 'react';
 import { CheckCircle2, ChevronDown, MinusCircle, X, XCircle } from 'lucide-react';
+import { InvestigationProgress } from './InvestigationProgress';
 import type { AgentPlanState, PlanStep } from '../types';
 import { GlassButton } from './liquid-glass/glass-button';
-import { planIsFinished } from './TaskPlanDock';
+import { planIsFinished, PlanSummary } from './TaskPlanDock';
 
 interface Props {
   plan: AgentPlanState;
@@ -171,7 +172,8 @@ export const AgentPlanDock: React.FC<Props> = ({ plan, streaming, collapsed, onT
         }`}
       >
         <div className="min-h-0 overflow-hidden" aria-hidden={collapsed || undefined}>
-          {plan.summary && <p className="px-4 pt-2 text-[11px] leading-snug text-slate-400">{plan.summary}</p>}
+          <InvestigationProgress value={plan.investigation} />
+          <PlanSummary summary={plan.summary} finished={finished} />
           <div ref={listRef} className="relative max-h-[min(34vh,260px)] overflow-y-auto overscroll-contain px-2.5 py-1.5">
             <ol className="m-0 p-0 list-none" aria-label="계획 단계">
               {plan.steps.map((st, idx) => {

@@ -28,7 +28,10 @@ function toolView(t) {
 export function messageViews(m) {
   if (m.role === 'user') return [{ id: m.id, role: 'user', text: clip(String(m.content || ''), LONGEST), pictures: (m.attachments || []).filter((a) => a.kind === 'image').length }];
   if (m.role !== 'assistant') return [];
-  const typed = (m.directives || []).filter((d) => d?.text && (!d.origin || d.origin === 'user')).map((d, i) => ({ id: `${m.id}:${i}`, role: 'user', text: clip(String(d.text), LONGEST), pictures: 0 }));
+  const typed = (m.directives || []).filter((d) => d?.text && (!d.origin || d.origin === 'user')).flatMap((d, i) => [
+    { id: `${m.id}:${i}`, role: 'user', text: clip(String(d.text), LONGEST), pictures: 0 },
+    ...(d.reply ? [{ id: `${m.id}:${i}:reply`, role: 'assistant', text: clip(String(d.reply), LONGEST), tools: [], steps: 0 }] : []),
+  ]);
   return [...typed, { id: m.id, role: 'assistant', text: clip(String(m.content || ''), LONGEST), tools: (m.tools || []).slice(-4).map(toolView), steps: (m.tools || []).length,
     thinking: Boolean(m.reasoning && !m.content), error: m.error ? clip(String(m.error), 400) : '' }];
 }
@@ -159,13 +162,16 @@ export function createMobileChat({ rt = runtime, models = () => fetchModels('tex
   }
 
   /** A message from the phone, with the screen when it was shared. Starts a chat when none is given. */
-  async function send({ session: id, text, model, effort, image, screen, app, camera, voice, urgent } = {}) {
+  async function send({ session: id, text, model, effort, image, screen, app, camera, voice } = {}) {
     text = String(text || '').trim();
     const eyes = (Array.isArray(camera?.images) ? camera.images : []).filter((x) => typeof x === 'string' && x).slice(-CAMERA_PICTURES);
     if (!text && !image && !screen && !eyes.length) throw new Error('보낼 메시지가 비어 있습니다.');
     const settings = loadSettings(), stored = loadSessions();
     const known = id ? stored.find((s) => s.id === id && mine(s)) : null;
     if (id && !known) throw Object.assign(new Error('대화를 찾을 수 없습니다.'), { status: 404 });
+    // Bind before model/attachment lookups. A delayed voice correction must
+    // never start another turn or reach a replacement run.
+    const runId = known && rt.getRuntimeState?.().sessions?.find(s=>s.id===id)?.turnInput?.runId;
     const wanted = String(model || known?.model || settings.defaultAgentModel);
     const spec = (await models()).find((m) => m.id === wanted);
     if (!spec) throw Object.assign(new Error('이 모델은 지금 쓸 수 없습니다. 다른 모델을 고르세요.'), { status: 400 });
@@ -213,11 +219,7 @@ export function createMobileChat({ rt = runtime, models = () => fetchModels('tex
       || stored.filter(mine).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt))).map((s) => rt.getEntry(s.id)?.ownRunConfig).find(Boolean) || {};
     const prompt = own.systemPrompt || settings.agentSystemPrompt || '';
     const message = { text: text || (eyes.length ? '지금 카메라에 보이는 걸 봐 줘.' : '이 화면을 봐 줘.'), attachments: attachments.length ? attachments : undefined, origin: 'user' };
-    // A correction stops the thinking of the running turn, so that it is read at once
-    if (urgent && known && rt.isSessionBusy(id)) {
-      try { rt.enqueueMessage(id, { ...message, delivery: 'now' }); return { session: id, running: true, midTurn: true, seen: Boolean(image && m.vision) }; } catch { /* the turn has just ended */ }
-    }
-    const r = rt.enqueueMessage(target.id, { ...message,
+    const r = rt.enqueueMessage(target.id, { ...message, ...(runId ? {runId,delivery:'steer'} : {}),
       config: { ...own, systemPrompt: voice ? `${prompt}\n\n${VOICE}`.trim() : prompt, workspacePath: target.workspacePath, workspacePaths: [target.workspacePath], model: wanted, reasoningEffort: think,
         permissionMode: settings.permissionMode, persistentMode: false, planMode: false,
         modelCapabilities: { ...(spec.model_spec?.capabilities || {}), availableContextTokens: spec.model_spec?.availableContextTokens } } });

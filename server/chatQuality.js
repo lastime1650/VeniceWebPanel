@@ -1,6 +1,12 @@
 // Deterministic checks for one chat turn. No tool execution, extra model calls,
 // or verification claims about semantics we cannot establish from the input.
 import { reconcileRecords } from './chatRecords.js';
+import { checkData, checkSelection } from './chatDataChecks.js';
+import { auditChange, checkKoreanProse, checkStatusSections, explainChange, incidentMinutes, paragraphRule, paragraphs, repairCitations } from './chatProseChecks.js';
+import { checkStory } from './chatStoryChecks.js';
+import { checkOutputFields } from './chatOutputFields.js';
+import { checkTranslation, translationRule } from './chatTranslationChecks.js';
+import { backupQuestion, checkClaims, reviewBackup } from './chatClaimChecks.js';
 import { inputBudget, messageCost } from './conversationContext.js';
 import { ULTRA_PROMPT } from './ultraPrompt.js';
 
@@ -54,13 +60,22 @@ export function chatContract(prompt, user, attachments=[], options={}) {
   const lines = user.match(/(정확히)\s*(\d{1,3}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(줄|문장)/)
     || user.match(/()(\d{1,3}|한|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*(줄|문장)\s*(이내|이하|만|까지|초과\s*금지|(?:로|에|을|으로)\s*(?:답|출력|반환|구분|작성))/)
     || user.match(/\b(exactly|at most|no more than)\s+(\d{1,3}|one|two|three|four|five)\s+(lines?)\b/i);
-  const lineCount=lines && (lines[3]!=='문장'||/줄바꿈/.test(user))?numberOf(lines[2]):0;
+  const perItem=lines&&/(?:각각|각 항목(?:은|을|당)?|항목마다|한 항목당|각 줄을)\s*$/.test(user.slice(0,lines.index));
+  const lineCount=lines && !perItem && (lines[3]!=='문장'||/줄바꿈/.test(user))?numberOf(lines[2]):0;
   const maxOnly=lines && /이내|이하|까지|초과|at most|no more/i.test(lines[4]||lines[1]);
   const labels=user.match(/(?:각\s*줄|순서대로)[^.\n]{0,40}?((?:\[[^\]\n]{1,30}\][ ,]*){2,})[으]?로\s*시작/)?.[1].match(/\[[^\]]+\]/g);
   const domain=user.match(/\b((?:[a-z0-9-]+\.)+[a-z]{2,})(?:의|\s)*(?:문서|원문|주소|링크|URL)/i)?.[1]?.toLowerCase();
   const perLine=Number(user.match(/(?:줄|문장)(?:마다|당)\s*(?:공백\s*포함\s*)?(\d+)\s*자\s*(?:이하|이내)/)?.[1]);
-  // Buffer only when an exact, lossless presentation repair might be needed.
-  return {ultra,web,local,user,attachments,json,code,lineCount,maxOnly,perLine,labels,domain,buffer:!!(json||code||lineCount||labels),
+  // Keep unsafe advice and uncorrected artifacts out of streamed deltas.
+  const translation=!attachments?.length&&translationRule(user,json);
+  const backup = !translation&&!json&&!code&&backupQuestion(user);
+  const select = !json&&!code&&!attachments?.length&&/(?:ID|코드|번호|이름)만\s*공백/i.test(user);
+  const prose=!translation&&!json&&!code&&!backup&&!select;
+  const paragraph=prose&&!lineCount&&paragraphRule(user,numberOf);
+  const change=prose&&!attachments?.length&&!lineCount&&!paragraph&&auditChange(user);
+  const citations=prose&&!local&&needWeb&&!!web.enable_web_citations;
+  return {ultra,web,local,user,attachments,json,code,lineCount,maxOnly,perLine,labels,domain,backup,select,paragraph,change,citations,
+    translation,buffer:!!(translation||json||code||lineCount||labels||backup||select||paragraph||change||citations),
     needsEvidence:!prohibit && /(?:출처|근거\s*(?:링크|url)|공식\s*문서|원문\s*url|cite (?:your|the)|provide sources)/i.test(user)};
 }
 
@@ -123,8 +138,14 @@ function jsonChecks(contract, text, issues) {
   if(/JSON\s*배열|JSON array/i.test(user)&&!Array.isArray(value))issues.push('JSON 배열이 필요합니다.');
   if(value&&typeof value==='object'&&!Array.isArray(value)){
     checkKeys(user,value,issues);
-    if(!issues.length&&reconcileRecords(user,attachments,value,issues))return {text:JSON.stringify(value),reconciled:true};
+    if(!issues.length)checkOutputFields(user,value,issues,!attachments?.length);
   }
+  if(!issues.length&&!attachments?.length){
+    const fixed=checkData(user,value,issues);
+    if(fixed)return {text:JSON.stringify(fixed),reconciled:true};
+  }
+  if(!issues.length&&value&&typeof value==='object'&&!Array.isArray(value)&&reconcileRecords(user,attachments,value,issues))
+    return {text:JSON.stringify(value),reconciled:true};
   return {text};
 }
 
@@ -134,6 +155,17 @@ export function inspectChat(contract, original, sources=[]) {
   if(contract.ultra) {
     const {json,code,lineCount,maxOnly,perLine,user}=contract;
     if(contract.buffer)text=text.trim();
+    if(contract.paragraph)text=paragraphs(contract.paragraph,text,issues);
+    if(contract.change||lineCount&&!contract.translation&&!json&&!code&&!perLine&&!contract.attachments?.length){
+      const expanded=contract.change?explainChange(contract.change,text):incidentMinutes(user,text);
+      if(expanded!==text){text=expanded;reconciled=true}
+    }
+    if(contract.citations)text=repairCitations(text,sources,validLink,issues);
+    if(contract.backup)text=reviewBackup(user,text,issues);
+    if(contract.select){
+      const fixed=checkSelection(user,text,issues);
+      if(fixed&&fixed!==text){text=fixed;reconciled=true}
+    }
     if(json||code){
       const outer=text.match(/^```[^\n`]*\r?\n([^]*?)\r?\n```$/);
       if(outer&&!outer[1].includes('```') && (!json || /^[\s]*[\[{"\d\-tfn]/.test(outer[1])))text=outer[1].trim();
@@ -158,6 +190,11 @@ export function inspectChat(contract, original, sources=[]) {
       if(actual.length>lineCount||!maxOnly&&actual.length!==lineCount)issues.push('요청 '+lineCount+'줄'+(maxOnly?' 이내':'')+' · 응답 '+actual.length+'줄');
       if(perLine&&actual.some(s=>[...s].length>perLine))issues.push('한 줄 '+perLine+'자 제한을 초과했습니다.');
     }
+    if(contract.translation)checkTranslation(contract.translation,text,issues);
+    else if(!json&&!contract.attachments?.length&&(!code||!/코드|함수\s*선언|\bcode\b/i.test(user))){
+      checkStory(user,text,issues);
+      checkKoreanProse(user,text,issues);
+    }
     if(contract.labels){
       const rows=text.split(/\r?\n/);
       if(contract.labels.some((label,i)=>!rows[i]?.startsWith(label)))issues.push('요청한 줄별 머리표 또는 순서가 다릅니다.');
@@ -172,7 +209,11 @@ export function inspectChat(contract, original, sources=[]) {
     const missing=json||code?[]:missingNamedItems(user,text);
     if(missing.length)issues.push('찾지 못한 요청 항목 · '+missing.slice(0,8).join(', '));
     if(contract.needsEvidence&&!sources.some(validLink)&&!/(?:https?:\/\/|검색.{0,12}(?:불가|없)|검증할 수 없|unable to verify)/i.test(text))issues.push('요청한 근거 링크 또는 검색 출처가 없습니다.');
-    if(!json&&!code)issues.push(...citationIssues(text,sources));
+    if(!json&&!code){
+      issues.push(...citationIssues(text,sources));
+      if(!contract.translation)checkStatusSections(user,text,issues);
+    }
+    if(!contract.translation)checkClaims(contract,text,issues);
   }
   return {text,issues,reconciled};
 }

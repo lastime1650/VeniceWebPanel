@@ -528,7 +528,7 @@ export const RuntimeComposerBanner: React.FC<{ view: RuntimeSessionView; onStop:
             ? '연결이 끊긴 응답을 서버에서 계속 생성 중'
             : '다른 창(기기)에서 응답 생성 중'
           : '백그라운드에서 실행 중'}
-        {view.queue ? ` · 대기 ${view.queue}건` : ''} · {view.turnInput ? '대기열 메시지는 다음 모델 요청에 반영됩니다' : '보낸 메시지는 대기열에 추가됩니다'}
+        {view.queue ? ` · 대기 ${view.queue}건` : ''} · {view.turnInput ? '진행 중인 작업에 메시지를 전달할 수 있어요' : '앞선 작업이 끝나면 실행합니다'}
       </span>
     </span>
     <GlassButton

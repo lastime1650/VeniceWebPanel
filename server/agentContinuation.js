@@ -75,7 +75,15 @@ export function createProgressGuard(saved = {}) {
         remember(recent, observation);
       }
       const state = failed ? 'failed' : planning ? 'plan only' : 'unchanged';
-      round.push({ key: planning ? null : key, label: result.name + ' (' + state + ')' });
+      // Only repeated failures can block the exact rejected arguments.
+      // A successful read clears this lock, and a corrected plan is always
+      // eligible. Valid plans and legitimate repeated advances are never keys.
+      // A preflight refusal never executed the operation. Still count it
+      // towards stall diagnostics, but let the real gate re-evaluate it
+      // after corrected evidence, even within the same response.
+      const unexecuted=result.meta?.notExecuted || result.meta?.investigationRequired || result.meta?.planNotEvaluated;
+      round.push({key:unexecuted||planning&&!result.meta?.planRejected?null:key,
+        label:result.name+' ('+(unexecuted?'not executed':state)+')'});
     }
     if (novel || planAdvanced) {
       failures.length = 0;
@@ -96,6 +104,15 @@ export function createProgressGuard(saved = {}) {
 
   return {
     observe,
+    // A new user report invalidates prior observations. A fresh read of
+    // unchanged bytes now counts, even if the previous loop stalled on it.
+    // This guard only tracks progress, never permissions or prior effects.
+    onUserCorrection(){
+      recent.clear();
+      blocked.clear();
+      failures.length=0;
+      attempt=0;
+    },
     snapshot: () => ({ recent: [...recent], blocked: [...blocked], failures, attempt }),
     blocked: (name, args) => blocked.size > 0 && blocked.has(callKey(name, args)),
   };

@@ -35,12 +35,21 @@ function bindChecks(state, t, workspace) {
   }
 }
 
+// Keep the original receipts for audit. Only reruns after a new report
+// count towards the suites the user actually requested.
+export function invalidateReportedTests(state) {
+  if(!state.needTests)return;
+  const root=state.workspace && canonical(state.workspace);
+  for(const proof of Object.values(state.testProofs||{}))
+    if(!root||proof.root===root)proof.beforeReport=true;
+}
+
 // A resumed, pre-versioning boolean is not proof. Stale tests already have
 // specific blocking messages naming the tests to rerun.
 export function missingTestRecord(state) {
   const root=state.workspace && canonical(state.workspace);
   const passed=Object.entries(state.testProofs||{}).filter(([id,p])=>
-    (!root||p.root===root)&&!p.failed&&!state.unresolved?.['stale:test:'+id]);
+    (!root||p.root===root)&&!p.failed&&!p.beforeReport&&!state.unresolved?.['stale:test:'+id]);
   if(!passed.length || !state.testsPassed)return true;
   const covers=(p,test)=>(p.tests||[]).some(actual=>key(p.root,actual)===key(p.root,test));
   for(const {runner,files} of state.requiredRunners||[]){

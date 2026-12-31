@@ -10,6 +10,7 @@
 // =========================================================================
 import crypto from 'node:crypto';
 import {memoryEngineVersion} from './memoryDecisions.js';
+import {livePlanVersion} from './agentPlan.js';
 import { openJob, pendingJobs, dropJob, DEFAULT_PERSISTENT_LIMITS } from './persistentStore.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -344,7 +345,7 @@ function entryView(e) {
     queue: (queues.get(e.id) || []).length,
     waiting: waitingMessages(e.id),
     turnInput: (run||ext)?.input?.accepting ? {
-      runId:(run||ext).runId, pending:(run||ext).input.waitingInputs,
+      runId:(run||ext).runId, pending:(run||ext).input.waitingInputs, stage:(run||ext).input.stage,
     } : undefined,
     persistent: (run || ext)?.job?.view,
     waitingFor: waiting.waitingFor,
@@ -369,7 +370,7 @@ export function getRuntimeState() {
     persistentVersion: 2,
     agentRuntimeVersion: 4, proToolsVersion: 1, projectScaleVersion: 1, memoryEngineVersion,
     streamGuardVersion: 1,
-    turnInputVersion: 1, evidenceRecoveryVersion: 1,
+    turnInputVersion: 2, evidenceRecoveryVersion: 1, livePlanVersion,
     customToolVersion: 1,
     maxConcurrent: maxConcurrent(),
     active: activeCount,
@@ -1066,11 +1067,12 @@ function liveTurn(sessionId) {
  */
 export function enqueueMessage(sessionId, { text, attachments, origin = 'user', from = null, config,
   delivery='next',runId,queuedId,hop,approvePlan } = {}) {
-  if(!['now','next'].includes(delivery))throw new Error('전달 방식을 확인하세요.');
+  // Legacy next/now use the same non-destructive path as steering.
+  if(!['steer','now','next'].includes(delivery))throw new Error('전달 방식을 확인하세요.');
   const turn=liveTurn(sessionId);
   if(approvePlan && (origin!=='user'||isSessionBusy(sessionId)||!approvePlan.updatedAt||!approvePlan.createdAt))
     throw new Error('실행 상태가 변경되었습니다. 최신 계획을 확인해 주세요.');
-  if((runId && runId!==turn?.runId)||(!turn&&(queuedId||delivery==='now'))){
+  if((delivery==='steer'&&!runId)||(runId && runId!==turn?.runId)||(!turn&&(queuedId||delivery!=='next'))){
     throw new Error('대상 실행이 변경되었거나 종료되었습니다. 메시지를 다시 확인해 주세요.');
   }
   // A user message starts a new chain; a session's message continues the chain of the sender's turn
@@ -1081,11 +1083,11 @@ export function enqueueMessage(sessionId, { text, attachments, origin = 'user', 
       if(delivery!=='now'||!runId)throw new Error('대기 중인 메시지를 선택하세요.');
       turn.input.deliver(queuedId);
     }
-    const id=queuedId||turn.input.enqueue({text,files:attachments,origin,from,immediate:delivery==='now'});
+    const id=queuedId||turn.input.enqueue({text,files:attachments,origin,from});
     if (!queuedId) turn.hop = origin === 'user' ? 0 : Math.max(turn.hop || 0, msgHop);
     if (origin === 'user' || origin === 'parent') delete registry.sessions[sessionId]?.holdAutoContinue;
     scheduleQueueSave();
-    return {running:true,queued:turn.input.waitingInputs.length,midTurn:true,id,delivery,runId:turn.runId};
+    return {running:true,queued:turn.input.waitingInputs.length,midTurn:true,id,delivery:'steer',runId:turn.runId};
   }
   const body = String(text || '').trim();
   if (!body && !(attachments && attachments.length)) throw new Error('보낼 메시지가 비어 있습니다.');
@@ -2326,7 +2328,7 @@ export async function waitForSessions(ids, { mode = 'all', timeoutMs = 600_000, 
   }
   const reports = [...set].map(reportFor);
   // The waiting parent consumed these reports: don't auto-continue it with them again.
-  // Not when the wait was cut short ("바로 전송", stop): the caller drops the reports, so they still have to arrive.
+  // After Stop the caller drops the reports, so they still have to arrive.
   if (consumerId && !signal?.aborted) markInboxDelivered(consumerId, reports.filter((r) => isSettled(r.id)).map((r) => r.id));
   return { timedOut, reports };
 }

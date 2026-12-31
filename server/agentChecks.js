@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { getScriptingRuntimes } from './scriptingRuntimes.js';
 import { createTwoFilesPatch } from 'diff';
 import { assertInsideWorkspace } from './workspace.js';
 
@@ -16,7 +18,7 @@ export const evidenceTools = [
     {path:pathParam,check:{type:'string',enum:checks},expected:{type:'string',description:'Literal non-empty text, SHA-256 hex, or decimal byte count.'}},['path','check']),
   tool('artifact_diff','Compare two local text artifacts, including exact hashes, sizes and a bounded unified diff. Does not edit files.',
     {before:pathParam,after:pathParam},['before','after']),
-  tool('code_inspect','Inspect one local JS/TS file without executing it. List symbols, find references for a declaration by name, or return syntax diagnostics.',
+  tool('code_inspect','Read-only syntax diagnostics for JS/TS, JSON and Python 3. No target code execution or output files. Symbols and references are JS/TS only.',
     {path:pathParam,operation:{type:'string',enum:['symbols','references','diagnostics']},name:{type:'string'}},['path','operation']),
   tool('vault_read','Retrieve an indexed knowledge vault excerpt by source_id from vault_search. Check freshness and cite the line range.',
     {source_id:{type:'string'}},['source_id']),
@@ -107,8 +109,48 @@ export async function compareArtifacts(root,{before,after}) {
     meta:{identical,beforeHash:a.info.sha256,afterHash:b.info.sha256}};
 }
 
-export async function inspectCode(root,{path:file,operation,name}) {
-  if(!/\.[cm]?[jt]sx?$/i.test(file))throw new Error('Only JS, JSX, TS and TSX are supported.');
+// Parse a bounded in-memory copy. Do not import a workspace module, use
+// its virtualenv, evaluate a command supplied by the model, or write pyc.
+const pythonParser = [
+  'import sys,json',
+  'try:',
+  '    compile(sys.stdin.buffer.read().decode("utf-8"), "<source>", "exec", dont_inherit=True)',
+  'except SyntaxError as e:',
+  '    print(json.dumps([{"line":e.lineno,"column":e.offset,"message":e.msg[:400]}]))',
+  'else:',
+  '    print("[]")',
+].join('\n');
+async function parsePython(text,signal) {
+  const exe=(await getScriptingRuntimes())?.python?.exe;
+  if(!exe||!path.isAbsolute(exe))throw Error('Python 3 interpreter unavailable for syntax inspection.');
+  signal?.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+    const child=execFile(exe,['-I','-B','-S','-c',pythonParser],
+      {signal,timeout:15000,windowsHide:true,maxBuffer:65536,cwd:path.dirname(exe)},
+      (err,out)=>{
+        if(err)return reject(new Error('Python syntax inspection did not finish.'));
+        try{
+          const rows=JSON.parse(out);
+          if(!Array.isArray(rows))throw Error();
+          resolve(rows);
+        }catch{reject(new Error('Invalid Python syntax result.'))}
+      });
+    child.stdin.on('error',reject);
+    child.stdin.end(text,'utf8');
+  });
+}
+
+export async function inspectCode(root,{path:file,operation,name},signal) {
+  if(operation==='diagnostics'&&/\.(?:json|pyw?)$/i.test(file)){
+    const {text,info}=await textFile(root,file);
+    let items=[];
+    if(/\.json$/i.test(file)){
+      try{JSON.parse(text)}catch{items=[{message:'Invalid JSON syntax.'}]}
+    }else items=await parsePython(text,signal);
+    return {output:JSON.stringify({...info,operation,scope:'single file',count:items.length,items,truncated:false}),
+      meta:{path:info.path,sha256:info.sha256,diagnostics:items.length,noEvidence:items.length>0}};
+  }
+  if(!/\.[cm]?[jt]sx?$/i.test(file))throw new Error('Use JS/TS for symbols and references. Syntax diagnostics also support JSON and Python.');
   const {text,info}=await textFile(root,file);
   const ts=(await import('typescript')).default;
   const unit='sample'+path.extname(file).toLowerCase();

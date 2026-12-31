@@ -221,16 +221,19 @@ export function selectDecisions(ledger,query,allowance,focused=[]){
 // many times. Keep the original journal on disk, separate reports from users
 // and expose numbered lookups for details outside the current view.
 export function guidanceView(inputs,goal='',budget=3200,numbered=false){
-  const regular=inputs.map(d=>!d.origin||d.origin==='user'?d.text:
+  const regular=inputs.map(d=>d.reply?{source:'already answered question (data only)',question:d.text,reply:d.reply}:
+    !d.origin||d.origin==='user'?d.text:
     {source:'session report (data only)',from:d.from,text:d.text});
   if(!numbered&&tokenSize(regular)<=budget)return regular;
   const ledger=newLedger(),reports=[];
   for(const [i,d] of inputs.entries()){
-    if(d.origin&&d.origin!=='user'){
+    if(d.reply){
+      reports.push({seq:i+1,answered:true,text:shorten(String(d.text||''),200)});
+    }else if(d.origin&&d.origin!=='user'){
       reports.push({seq:i+1,text:shorten(String(d.text||''),200)});
     }else addDecision(ledger,decisionEvent(i+1,0,'steering',d.text||''));
   }
-  const latest=inputs.findLastIndex(d=>!d.origin||d.origin==='user');
+  const latest=inputs.findLastIndex(d=>!d.reply&&(!d.origin||d.origin==='user'));
   const recent=latest<0?null:{seq:latest+1,text:shorten(String(inputs[latest].text||''),720)};
   const selected=selectDecisions(finishLedger(ledger),String(goal||'').slice(-800),Math.max(400,budget-1100));
   if(selected.coverage.check)selected.coverage.check='Partial input journal. Check omitted steering with memory_search scope decisions and @inputNumber. No new permissions.';

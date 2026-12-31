@@ -1,4 +1,5 @@
 import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -62,7 +63,7 @@ function stripRedundantRootPrefix(root, targetPath) {
   return norm.slice(name.length + 1) || '.';
 }
 
-export function resolveWorkspaceTarget(workspacePaths, primaryWorkspace, requestedWorkspace, targetPath) {
+export function resolveWorkspaceTarget(workspacePaths, primaryWorkspace, requestedWorkspace, targetPath, {readAlias=false}={}) {
   const primary = path.resolve(primaryWorkspace || process.cwd());
   const roots = Array.isArray(workspacePaths) && workspacePaths.length > 0
     ? workspacePaths.map((p) => path.resolve(p))
@@ -100,6 +101,19 @@ export function resolveWorkspaceTarget(workspacePaths, primaryWorkspace, request
     // Support "<folderName>/relative/path" shorthand across multi-root workspaces
     const normalizedRel = targetPath.replace(/\\/g, '/').replace(/^\.\//, '');
     const slashIdx = normalizedRel.indexOf('/');
+    // read_file and discovery tools accept the documented Folder/path
+    // shorthand for one workspace as well. A real same-named directory wins.
+    // Never redirect a new file, a write or a traversal through this fallback.
+    if (readAlias && roots.length===1 && roots[0]===primary && slashIdx>0) {
+      const prefix=normalizedRel.slice(0,slashIdx);
+      const rest=normalizedRel.slice(slashIdx+1);
+      if (prefix.toLowerCase()===path.basename(primary).toLowerCase() &&
+          rest && !path.isAbsolute(rest) && !rest.includes(':') &&
+          !rest.split('/').some(p=>p==='.'||p==='..') &&
+          !fs.existsSync(path.join(primary,prefix)) && fs.existsSync(path.join(primary,rest))) {
+        return {workspaceRoot:primary,adjustedPath:rest,readAlias:true};
+      }
+    }
     if (slashIdx > 0 && roots.length > 1) {
       const prefix = normalizedRel.slice(0, slashIdx).toLowerCase();
       const rest = normalizedRel.slice(slashIdx + 1);
@@ -203,7 +217,8 @@ export async function getDirectoryTree(workspaceRoot, relPath = '.', depth = 2, 
   return top;
 }
 
-export async function readWorkspaceFile(workspaceRoot, targetPath, startLine, endLine) {
+export async function readWorkspaceFile(workspaceRoot, targetPath, startLine, endLine, signal) {
+  signal?.throwIfAborted();
   const { resolved, relative } = resolveSafePath(workspaceRoot, targetPath);
   const st = await fsp.stat(resolved);
   if (st.isDirectory()) throw new Error(`"${relative}" is a directory, not a file.`);
@@ -212,21 +227,35 @@ export async function readWorkspaceFile(workspaceRoot, targetPath, startLine, en
     if (!hasExplicitRange) throw Error('Large file. Specify start_line and end_line or use grep_search.');
     const from=Math.max(1,Number(startLine)||1), to=Number(endLine)||from+399;
     if(to<from)throw Error('end_line must be at least start_line.');
-    const stream=fs.createReadStream(resolved,{encoding:'utf8'});
-    const lines=createInterface({input:stream,crlfDelay:Infinity});
+    // Version the exact bytes that supplied this range. Continue hashing
+    // beyond the window without decoding the rest of a large source file.
+    const digest=createHash('sha256');
+    const input=fs.createReadStream(resolved,{signal});
     let number=0,chars=0,truncated=false;
     const selected=[];
+    const stream=Readable.from((async function*(){
+      for await(const chunk of input){
+        digest.update(chunk);
+        if(!truncated)yield chunk;
+      }
+    })(),{objectMode:false});
+    const lines=createInterface({input:stream,crlfDelay:Infinity});
     try{
       for await(const line of lines){
-        if(++number<from)continue;
-        if(number>to || chars>=2*1024*1024){truncated=true;break}
+        if(truncated||++number<from)continue;
+        if(number>to || chars>=2*1024*1024){truncated=true;continue}
         if(line.includes('\0'))throw Error('Binary file. Text range unavailable.');
         if(line.length>2*1024*1024)throw Error('Selected line exceeds 2 MiB. Use grep_search to locate an excerpt.');
         chars+=line.length;
         selected.push(line);
       }
-    }finally{lines.close();stream.destroy()}
-    return {path:relative,fullPath:resolved,binary:false,size:st.size,totalLines:truncated?'unknown':number,
+    }finally{lines.close();stream.destroy();input.destroy()}
+    signal?.throwIfAborted();
+    if(!selected.length)throw Error('start_line exceeds the file length. Choose an existing line range.');
+    const after=await fsp.stat(resolved);
+    if(st.size!==after.size||st.ino!==after.ino||st.mtimeMs!==after.mtimeMs||st.ctimeMs!==after.ctimeMs)
+      throw Error('File changed during read. Inspect its current version again.');
+    return {path:relative,fullPath:resolved,binary:false,sha256:digest.digest('hex'),size:st.size,totalLines:truncated?'unknown':number,
       startLine:from,endLine:from+selected.length-1,truncated,content:selected.join('\n'),
       numbered:selected.map((line,i)=>(from+i)+': '+line).join('\n')};
   }
@@ -550,7 +579,7 @@ export async function workspacePage(root, kind, args, signal) {
       noEvidence:skipped>0&&rows.length===0, searchFailed:!entry||!!(entry&&!entry.isDirectory()&&(!grep||skipped))}};
 }
 
-export function runPowerShellCommand(command, cwd, { timeoutMs = 90_000, signal, retainOutput = false } = {}) {
+export function runPowerShellCommand(command, cwd, { timeoutMs = 90_000, signal, retainOutput = false, suppressProgress = false } = {}) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({ exitCode: -1, stdout: '', stderr: 'Cancelled before launch.', timedOut: false, aborted: true });
@@ -562,7 +591,11 @@ export function runPowerShellCommand(command, cwd, { timeoutMs = 90_000, signal,
       return;
     }
     const workingDir = cwd || process.cwd();
-    const wrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n${command}`;
+    // WinPS writes module-loading progress as CLIXML on stderr, crowding
+    // actual table rows out of the agent's independent review. Leave errors,
+    // warnings and the interactive terminal's own progress settings intact.
+    const progress=suppressProgress?"$ProgressPreference='SilentlyContinue'\n":'';
+    const wrapped = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n${progress}${command}`;
     const encoded = Buffer.from(wrapped, 'utf16le').toString('base64');
     const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
       cwd: workingDir,

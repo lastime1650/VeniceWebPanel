@@ -136,7 +136,7 @@ export interface ChatMessage {
   liveContext?: { steps: number; firstStep: number; lastStep: number };
   photos?: PhotoReference[];
   photoStatus?: string;
-  directives?: { id: string; text: string; at: number; origin?: string; attachmentNames?: string[] }[];
+  directives?: { id: string; text: string; at: number; origin?: string; attachmentNames?: string[]; reply?: string }[];
   id: string;
   role: 'user' | 'assistant';
   content: string;
@@ -287,7 +287,8 @@ export interface RuntimeSessionView {
   external?: { detached: boolean; mode?: 'chat' | 'agent' };
   turnInput?: {
     runId: string;
-    pending: (WaitingMessage & { origin: string; immediate?: boolean })[];
+    stage?: 'tool' | 'approval' | 'question';
+    pending: (WaitingMessage & { origin: string; answering?: boolean })[];
   };
   persistent?: {
     id: string;
@@ -793,6 +794,17 @@ export interface PlanStep {
 }
 
 export interface AgentPlanState {
+  investigation?: {
+    phase: 'inspect' | 'analyze' | 'ready' | 'implement' | 'verify' | 'recheck';
+    files: number;
+    checks: number;
+    cause?: string;
+    impact?: string;
+    verification?: string;
+    targets?: string[];
+    reviewed?: boolean;
+    failure?: string;
+  };
   title: string;
   /** Index of the first temporary row, absent once the agent supplies a full plan. */
   provisionalFrom?: number;

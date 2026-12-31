@@ -1,15 +1,12 @@
 import React from 'react';
 import { Clock3, Paperclip } from 'lucide-react';
 import type { WaitingMessage } from '../types';
-import { GlassButton } from './liquid-glass/glass-button';
 
 interface Props {
-  items: (WaitingMessage & { origin?: string; immediate?: boolean })[];
+  items: (WaitingMessage & { origin?: string; answering?: boolean })[];
   /** When they are read, e.g. "다음 모델 요청 때 전달돼요" */
   hint: string;
-  /** Deliver them now instead of waiting */
-  onSendNow?: () => void;
-  sendNowLabel?: string;
+  midTurn?: boolean;
   /** Take one back into the input box */
   onCancel: (id: string) => void;
   /** Being taken back */
@@ -17,8 +14,8 @@ interface Props {
 }
 
 /** Sent messages that no model request has read yet, each with a way back into the input box */
-export const WaitingMessages: React.FC<Props> = ({ items, hint, onSendNow, sendNowLabel, onCancel, busy }) => {
-  const delivering = items.some((d) => d.immediate);
+export const WaitingMessages: React.FC<Props> = ({ items, hint, midTurn, onCancel, busy }) => {
+  const answering = items.some(d => d.answering);
   return (
     <section
       aria-label="대기 중인 메시지"
@@ -27,21 +24,9 @@ export const WaitingMessages: React.FC<Props> = ({ items, hint, onSendNow, sendN
       <div className="flex min-h-8 items-center gap-2">
         <Clock3 aria-hidden className="h-3.5 w-3.5 shrink-0 text-sky-300" />
         <p className="min-w-0 flex-1" aria-live="polite">
-          <span className="font-semibold">{delivering ? '전달 중' : '대기 중'} {items.length}건</span>
-          {!delivering && <span className="text-sky-200/75"> · {hint}</span>}
+          <span className="font-semibold">{midTurn ? '전달 대기 중' : '작업 대기 중'} {items.length}건</span>
+          <span className="text-sky-200/75"> · {answering ? '작업을 계속하며 답변 작성 중' : hint}</span>
         </p>
-        {onSendNow && (
-          <GlassButton
-            size="sm"
-            material="tinted"
-            className="shrink-0 !text-xs bg-sky-600 text-white"
-            disabled={delivering}
-            title="대기 중인 메시지를 순서대로 지금 전달합니다"
-            onClick={onSendNow}
-          >
-            {sendNowLabel}
-          </GlassButton>
-        )}
       </div>
       <ul className="mt-1 max-h-32 space-y-1 overflow-y-auto">
         {items.map((d) => (

@@ -1,6 +1,7 @@
 // 글래스 UI 판 (src/glass/ 겹침층): 승인 = 초록 유리 버튼, 닫기 = 아이콘 유리 버튼. 단계 목록·접기 머리줄은 촘촘한 목록이라 평범한 줄(부드러운 hover)
 import React, { useEffect, useRef } from 'react';
 import { CheckCircle2, ChevronDown, MinusCircle, X, XCircle } from 'lucide-react';
+import { InvestigationProgress } from './InvestigationProgress';
 import type { AgentPlanState, PlanStep } from '../types';
 import { GlassButton } from './liquid-glass/glass-button';
 
@@ -9,6 +10,20 @@ import { GlassButton } from './liquid-glass/glass-button';
  * - Collapsible (header click). Collapsed view shows the current step.
  * - Open steps become "cancelled" (X) when the user stops the run.
  */
+
+// A progress note may predate a correction or a completed wait. Keep the
+// historical note accessible without presenting it as the final result.
+export function PlanSummary({ summary, finished }: { summary?: string; finished: boolean }) {
+  if (!summary) return null;
+  const style = 'px-4 pt-2 text-[11px] leading-snug text-slate-400';
+  if (!finished) return <p className={style}>{summary}</p>;
+  return (
+    <details className={style}>
+      <summary className="cursor-pointer">작업 진행 당시의 요약</summary>
+      <p className="pt-1">{summary}</p>
+    </details>
+  );
+}
 
 interface Props {
   plan: AgentPlanState;
@@ -180,9 +195,8 @@ export const TaskPlanDock: React.FC<Props> = ({ plan, streaming, collapsed, onTo
         }`}
       >
         <div className="min-h-0 overflow-hidden">
-          {plan.summary && (
-            <p className="px-4 pt-2 text-[11px] leading-snug text-slate-400">{plan.summary}</p>
-          )}
+          <InvestigationProgress value={plan.investigation} />
+          <PlanSummary summary={plan.summary} finished={finished} />
           <div ref={listRef} className="relative max-h-[min(34vh,260px)] overflow-y-auto overscroll-contain px-2.5 py-1.5">
             {plan.steps.map((st, idx) => {
               const isCurrent = st.status === 'in_progress';

@@ -74,20 +74,17 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
   let wake;
   let view;
   let accepting = true;
-  let activeRequest;
-  // The loop has noticed the waiting messages and reads them next: too late to take one back
-  let noticed = false;
+  const listeners = new Set();
+  let answering;
+  let stage;
   const attachments = new Map();
   const pending = () => data.inputs.slice(data.state.consumed || 0);
   const checkOpen = () => {
     if (closed || !accepting) throw new Error('해당 실행이 끝났습니다. 새 메시지로 보내 주세요.');
   };
-  function wakeInput(immediate) {
+  function wakeInput() {
     wake?.();
-    if (immediate && activeRequest) {
-      noticed = true;
-      activeRequest.abort();
-    }
+    for (const notify of [...listeners]) notify();
     onStatus?.();
   }
   const job = {
@@ -96,32 +93,53 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
     get view() { return view; },
     get accepting() { return accepting && !closed; },
     seal() { accepting = false; },
+    get stage() { return stage; },
+    get first() { return data.inputs[data.state.consumed || 0]; },
+    get queued() { return pending(); },
+    // A tool may still be running when a question about a preceding change
+    // is answered. Show the whole prefix in order, but keep it for the main
+    // loop's requirement checks and tool deferral until take() runs.
+    get needsApply() { return data.state.applyFrom != null; },
+    get delivered() { return data.inputs.slice(0, data.state.consumed || 0); },
+    watchInput(fn) {
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    busy(phase) {
+      stage = phase;
+      return () => { stage = undefined; };
+    },
     get waitingInputs() {
-      return pending().map(({id,origin,text,at,immediate,attachmentNames})=>({id,origin:origin||'user',at,immediate,
+      return pending().map(({id,origin,text,at,attachmentNames})=>({id,origin:origin||'user',at,answering:id===answering,
         preview:text.slice(0,120),files:attachmentNames?.length}));
     },
-    // Only the current generation owns this signal. A new request never inherits
-    // its cancellation. Running edits keep the original turn's stop signal.
-    request(parent) {
+    // Only speculative model work opts in. A message never owns a tool's
+    // cancellation signal. Coalesce bursts and check visibility again at yield.
+    request(parent, canYield = () => true) {
       const local = new AbortController();
-      activeRequest = local;
-      if (pending().some(d=>d.immediate)) {
-        noticed = true;
-        local.abort();
-      }
+      const eligible = () => !parent.aborted && !local.signal.aborted && !closed &&
+        pending().some(d => d.origin === 'user') && canYield();
+      let timer;
+      const unwatch = job.watchInput(() => {
+        if (!timer && eligible()) timer = setTimeout(() => {
+          timer = undefined;
+          if (eligible()) local.abort();
+        }, 180);
+      });
+      if (eligible()) local.abort();
       return {
         signal:AbortSignal.any([parent,local.signal]),
         get interrupted(){ return local.signal.aborted && !parent.aborted; },
-        close(){ if(activeRequest===local)activeRequest=undefined; },
+        close(){ clearTimeout(timer); unwatch(); },
       };
     },
-    enqueue({text,origin='user',from,immediate=false,files}) {
+    enqueue({text,origin='user',from,files}) {
       checkOpen();
       const value=String(text??'').trim();
       if(!value&&!files?.length)throw new Error('메시지를 입력해 주세요.');
       if(value.length>64000)throw new Error('중간 메시지는 64,000자 이하로 입력해 주세요.');
-      if(pending().length>=40)throw new Error('대기 중인 메시지가 많습니다. 잠시 뒤 다시 시도하세요.');
-      const item={id:randomUUID(),text:value,at:Date.now(),origin,from,immediate:!!immediate};
+      if(data.inputs.length-(data.state.applyFrom??data.state.consumed??0)>=40)throw new Error('대기 중인 메시지가 많습니다. 잠시 뒤 다시 시도하세요.');
+      const item={id:randomUUID(),text:value,at:Date.now(),origin,from};
       if(files?.length){
         item.attachmentNames=files.map(f=>String(f.name||'attachment').slice(0,180));
         attachments.set(item.id,files);
@@ -130,23 +148,48 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       try{job.save()}catch(err){
         data.inputs.pop();attachments.delete(item.id);throw err;
       }
-      wakeInput(item.immediate);
+      wakeInput();
       return item.id;
     },
     deliver(id) {
       checkOpen();
       const item=pending().find(d=>d.id===id);
       if(!item)throw new Error('이미 반영됐거나 대기열에 없는 메시지입니다.');
-      const prev=item.immediate;
-      item.immediate=true;
-      try{job.save()}catch(err){item.immediate=prev;throw err}
-      wakeInput(true);
+      // Older clients may still try to promote an already queued item.
+      wakeInput();
+    },
+    answering(id) {
+      answering=id;
+      // A declined answer must wake a sleeping condition so the main loop
+      // can handle it. A subsequent question may reserve the head again.
+      if (stage==='condition' && !id) wake?.();
+      if(!closed)onStatus?.();
+    },
+    // Commit only if the very same prefix is still queued. Withdrawing even
+    // one earlier instruction invalidates an answer based on that context.
+    answer(item, reply, prefix=[]) {
+      const before=data.state.consumed||0;
+      if(!job.accepting || !reply || !item || data.inputs[before+prefix.length]!==item ||
+        item.attachmentNames?.length || item.origin!=='user' ||
+        prefix.some((d,i)=>d!==data.inputs[before+i] || d.origin!=='user' || d.attachmentNames?.length))return false;
+      const mark=prefix.length && !job.needsApply;
+      if(mark)data.state.applyFrom=before;
+      item.reply=reply;
+      data.state.consumed=before+prefix.length+1;
+      try{job.save()}catch(err){
+        delete item.reply;
+        data.state.consumed=before;
+        if(mark)delete data.state.applyFrom;
+        throw err;
+      }
+      onStatus?.();
+      return true;
     },
     take(){
-      const items=pending().map(d=>({...d,files:attachments.get(d.id)}));
+      const items=data.inputs.slice(data.state.applyFrom??data.state.consumed??0).map(d=>({...d,files:attachments.get(d.id)}));
       for(const item of items)attachments.delete(item.id);
       data.state.consumed=data.inputs.length;
-      noticed=false;
+      delete data.state.applyFrom;
       onStatus?.();
       return items;
     },
@@ -156,7 +199,7 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
      */
     withdraw(id) {
       const out = id === undefined ? pending()
-        : closed || !accepting || noticed ? [] : pending().filter((d) => d.id === id && (d.origin || 'user') === 'user');
+        : closed || !accepting ? [] : pending().filter((d) => d.id === id && (d.origin || 'user') === 'user');
       if (!out.length) return out;
       // In place: the running loop holds this array
       const before = data.inputs.splice(0, Infinity, ...data.inputs.filter((d) => !out.includes(d)));
@@ -168,7 +211,7 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       }
       const items = out.map((d) => ({ ...d, files: attachments.get(d.id) }));
       for (const item of items) attachments.delete(item.id);
-      onStatus?.();
+      wakeInput();
       return items;
     },
     save(forceFlush = false) {
@@ -194,22 +237,19 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
     },
     steer(text, id) {
       if (closed || !view || id !== assistantId) throw new Error('이 실행은 이미 종료되었거나 변경되었습니다.');
-      if (view.stage === 'approval' || data.state.rejected || data.state.plan?.readyForApproval) {
-        throw new Error('승인 요청을 먼저 확인해 주세요. 입력한 지시는 그대로 유지됩니다.');
-      }
       const value = String(text ?? '').trim();
       if (!value || value.length > 8000) throw new Error('중간 지시는 1~8,000자로 입력해 주세요.');
       if (data.inputs.length - (data.state.consumed || 0) >= 20) throw new Error('이전 지시가 반영된 뒤 다시 보내 주세요.');
       return job.enqueue({text:value});
     },
-    // Asked by the loop before it goes on: true makes it drop what it was doing and read the messages
     get pending() {
-      const waiting = data.inputs.length > (data.state.consumed || 0);
-      if (waiting) noticed = true;
-      return waiting;
+      return job.needsApply || Boolean(job.first);
+    },
+    get interruptsWait() {
+      return job.needsApply || Boolean(job.first && !(stage==='condition' && answering===job.first.id));
     },
     sleep(ms, signal) {
-      if (signal.aborted || job.pending || closed) return Promise.resolve();
+      if (signal.aborted || job.interruptsWait || closed) return Promise.resolve();
       return new Promise(resolve => {
         const done = () => {
           clearTimeout(timer);
@@ -226,6 +266,7 @@ export function openJob({sessionId, userId, assistantId, restored, onStatus}) {
       if (closed) return;
       closed = true;
       wake?.();
+      listeners.clear();
       view = undefined;
       if (sessionId) dropJob(sessionId);
       onStatus?.();

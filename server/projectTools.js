@@ -17,7 +17,7 @@ export const projectTools=[
       configs:{type:'array',items:file,minItems:1,maxItems:16},
       rules:{type:'array',maxItems:64,items:{type:'object',required:['from','disallow'],additionalProperties:false,properties:{from:file,disallow:file}}},
       offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100},changed:files}}}},
-  {type:'function',function:{name:'run_tests',description:'Run related tests by changed source paths, or explicit test files. Default runner node. Choose jest or vitest only if already installed in this workspace. Returns test counts, failures, locations and output. Executes workspace code with shell permissions. Use project_inspect for a read-only preview.',
+  {type:'function',function:{name:'run_tests',description:'Provide exactly one non-empty array: tests (explicit test files) or changed (source paths to discover tests). Do not include the other key. Default runner node. Choose jest or vitest only if already installed in this workspace. Returns test counts, failures, locations and output. Executes workspace code with shell permissions. Use project_inspect for a read-only preview.',
     parameters:{type:'object',additionalProperties:false,properties:{config,roots,changed:files,tests:files,runner:{type:'string',enum:['node','vitest','jest']},timeout_seconds:{type:'integer',minimum:5,maximum:180}}}}}
 ];
 
@@ -59,7 +59,7 @@ export async function inspectProject(root,args,signal){
 
 export async function testSelection(root,args,signal){
   if(args.tests&&args.roots)throw Error('Use roots only for changed-file test discovery.');
-  if(Boolean(args.tests)===Boolean(args.changed))throw Error('Supply either tests or changed paths.');
+  if(Boolean(args.tests)===Boolean(args.changed))throw Error('Supply either tests or changed paths. Use tests:["relative test file"] for explicit files, or changed:["relative source file"] for discovery. Omit the other key. No test ran.');
   // Use the same workspace-relative path as read_file. Keep real nested
   // directories with the same name as the workspace, and the worker checks.
   const relative=p=>resolveWorkspaceTarget([root],root,root,p).adjustedPath;

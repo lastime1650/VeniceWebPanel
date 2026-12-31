@@ -6,6 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import {memoryEngineVersion} from './memoryDecisions.js';
+import {livePlanVersion} from './agentPlan.js';
 import {clipStatus,closeClip} from './visualEmbedding.js';
 import {photoIndexJobs} from './photoIndex.js';
 import { execFile } from 'node:child_process';
@@ -221,8 +222,8 @@ registerRealtimeRoutes(app, upload);
 // HEALTH & SETTINGS
 // =========================================================================
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, name: 'Venice Studio', host: HOST, port: PORT, chatProtocolVersion: 2, chatQualityVersion: 2, agentRuntimeVersion: 4, customToolVersion: 1,
-    streamGuardVersion: 1, modelIdleMs:idleLimit(),turnInputVersion:1,evidenceRecoveryVersion:1,livePlanVersion:1,proToolsVersion:1,projectScaleVersion:1,memoryEngineVersion,visualMemoryVersion:2,
+  res.json({ ok: true, name: 'Venice Studio', host: HOST, port: PORT, chatProtocolVersion: 2, chatQualityVersion: 6, agentRuntimeVersion: 4, customToolVersion: 1,
+    streamGuardVersion: 1, modelIdleMs:idleLimit(),turnInputVersion:2,evidenceRecoveryVersion:1,livePlanVersion,proToolsVersion:1,projectScaleVersion:1,memoryEngineVersion,visualMemoryVersion:2,
     visualMemory:{...clipStatus(),indexing:photoIndexJobs(),sources:['web','commons','openverse','nasa','nature']},semanticMemory:{...vectorStatus(),...indexStatus()} });
 });
 
@@ -996,6 +997,7 @@ app.post('/api/context/estimate', asyncRoute(async (req, res) => {
   const settings = loadSettings();
   const mode = req.body?.mode === 'agent' ? 'agent' : 'chat';
   const breakdown = await estimateRequestContext({
+    permissionMode:req.body?.permissionMode||settings.permissionMode||'ask',
     mode, sessionId:req.body?.sessionId,maxTokens:req.body?.maxTokens,
     messages: Array.isArray(req.body?.messages) ? req.body.messages : [],
     systemPrompt: req.body?.systemPrompt,
