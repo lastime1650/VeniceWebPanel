@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 320" width="320" height="320" role="img" aria-labelledby="title">
+  <title id="title">VeniceWeb Agent Harness</title>
+  <defs>
+    <radialGradient id="bg" cx=".52" cy=".38" r=".72"><stop stop-color="#101b38"/><stop offset="1" stop-color="#020511"/></radialGradient>
+    <linearGradient id="t"><stop stop-color="#16ffff"/><stop offset=".43" stop-color="#13ceff"/><stop offset=".58" stop-color="#8972ff"/><stop offset="1" stop-color="#e24fff"/></linearGradient>
+    <filter id="b" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="11"/></filter>
+    <filter id="g" x="-50%" y="-50%" width="200%" height="200%"><feGaussianBlur stdDeviation="3"/></filter>
+    <path id="v" d="M46 64 160 273 274 64 218 86 160 190 102 86Z" fill="none" stroke-linejoin="round"/>
+    <path id="star" d="M160 37 C163 63 164 65 187 68 164 71 163 74 160 100 157 74 156 71 133 68 156 65 157 63 160 37Z"/>
+  </defs>
+  <rect width="320" height="320" rx="70" fill="url(#bg)"/>
+  <g stroke="url(#t)">
+    <use href="#v" stroke-width="20" opacity=".58" filter="url(#b)"/>
+    <use href="#v" stroke-width="10" filter="url(#g)"/>
+    <use href="#v" stroke-width="6"/>
+  </g>
+  <use href="#v" stroke="#fff" stroke-width="2.6"/>
+  <circle cx="46" cy="64" r="17" fill="#1effff" filter="url(#b)"/>
+  <circle cx="274" cy="64" r="17" fill="#eb66ff" filter="url(#b)"/>
+  <circle cx="46" cy="64" r="11" fill="#edffff" stroke="#43fffe" stroke-width="2"/>
+  <circle cx="274" cy="64" r="11" fill="#ffefff" stroke="#ed80ff" stroke-width="2"/>
+  <use href="#star" fill="#b58bff" filter="url(#g)"/><use href="#star" fill="#fff"/>
+</svg>

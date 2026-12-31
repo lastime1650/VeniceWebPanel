@@ -2,6 +2,16 @@
 # Secrets, user data, street-view photos, map source data, models and builds stay local.
 /*
 !/.gitignore
+!/README.md
+!/docs/
+/docs/*
+!/docs/brand/
+/docs/brand/*
+!/docs/brand/veniceweb.png
+!/docs/brand/mark.svg
+!/docs/brand/harness.png
+!/docs/brand/evaluation.png
+!/docs/evaluation.md
 !/package.json
 !/package-lock.json
 !/index.html
