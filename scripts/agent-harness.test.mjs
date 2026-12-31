@@ -19,7 +19,7 @@ const tmpUrl = pathToFileURL(tmp + path.sep).href;
 const mockBase = 'https://offline.invalid';
 let serial=0, calls, replies, reviewCount, lastAudit, lastAgentPrompt, choices=[], offered=[];
 let steeringProbe;
-const reviewLimits=[],preflights=[];
+const reviewLimits=[],preflights=[],preflightLimits=[];
 await test('VeniceWeb agent harness', async t => {
   t.after(() => {
     process.chdir(cwd);
@@ -68,6 +68,7 @@ await test('VeniceWeb agent harness', async t => {
       const review=replies.shift();
       const data=JSON.parse(body.messages[1].content);
       preflights.push(data);
+      preflightLimits.push(body.max_completion_tokens);
       assert(data.findings?.cause && Array.isArray(data.sources));
       assert.equal(body.tools,undefined);
       if(!['INV_OK','INV_GAP'].includes(review))throw Error('Unexpected preflight '+JSON.stringify(review));
@@ -109,7 +110,8 @@ await test('VeniceWeb agent harness', async t => {
   });
   const local = name => import(pathToFileURL(path.join(tmp, 'server', name + '.js')));
   const { runChatOrAgentStream, stepLimitSetting } = await local('agent');
-  const { limitsFor, meter } = await local('persistent');
+  const { limitsFor, meter, planCheckLimit, reviewInvestigation } = await local('persistent');
+  const { saveSettings, getPublicSettings, validPlanCheckTokens } = await local('config');
   const { rollbackCheckpoint } = await local('checkpoints');
   const { editRequest, explicitFileGoals } = await local('agentResults');
   const { openJob } = await local('persistentStore');
@@ -231,25 +233,55 @@ await test('VeniceWeb agent harness', async t => {
     '최종 상태 기준으로 검증 보류',x => x.a === 'old' && x.outcome === 'unverified');
   await trial('Persistent 정상 검수',prompt,[...normal,'REVIEW_PASS'],'검증됨',
     x => x.a === 'new' && x.verified && x.reviewCount === 1,persistent);
-  for (const review of [false, true]) {
+  await t.test('플랜 검증 기본값, 저장 범위, 모델 한도, 잘린 검수 거부',async()=>{
+    assert.equal(getPublicSettings().planCheckTokens,6144);
+    for(const invalid of [-1,1,1499,1500.5,50001,null,'0',false,NaN]){
+      assert.equal(validPlanCheckTokens(invalid),false);
+      assert.equal(planCheckLimit({},[],invalid),6144);
+    }
+    assert.equal(planCheckLimit({maxCompletionTokens:4096},[],50000),4096);
+    assert.ok(planCheckLimit({availableContextTokens:8192},[{content:'abc'}],50000)<8192);
+    try {
+      for (const value of [0,1500,6144,50000]){
+        assert.ok(validPlanCheckTokens(value));
+        await saveSettings({planCheckTokens:value});
+        assert.equal(getPublicSettings().planCheckTokens,value);
+        let request;
+        steeringProbe = body => {
+          request=body;
+          const chunk={choices:[{delta:{content:'{"pass":true,"gap":""}'},finish_reason:value?'length':'max_tokens'}]};
+          return new Response('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+        };
+        await assert.rejects(reviewInvestigation('mock',{}, {}, {prompt_tokens:0,completion_tokens:0,total_tokens:0}),/output limit/);
+        assert.equal(request.max_completion_tokens,value||undefined);
+        assert.equal('max_completion_tokens' in request,value>0);
+      }
+    } finally {
+      steeringProbe=undefined;
+      await saveSettings({planCheckTokens:6144});
+    }
+  });
+  for (const [review,limit] of [[false,6144],[true,1500],[true,0],[false,50000]]) {
     const job = openJob({});
     job.data.state.recovery = { review, attempt: 1, delayMs: 0, evidence: ['확인 필요'] };
     const requests = [];
     const maxTokens = review ? 512 : undefined;
     steeringProbe = body => { requests.push(body); };
     try {
-      await trial('Persistent · ' + (review ? '검수 보완' : '진전 정체') + ' 진단에서만 출력 한도 제외',
+      await saveSettings({planCheckTokens:limit});
+      await trial('Persistent · ' + (review ? '검수 보완' : '진전 정체') + ' 진단 한도 '+limit,
         prompt, [JSON.stringify({cause:'누락',alternative:'대상 확인',check:'파일 내용 확인'}),...normal,'REVIEW_PASS'],
         '무도구 진단 후 기존 응답 한도와 독립 검수 유지', x => {
           const [diagnostic, action] = requests;
           return x.verified && x.a === 'new' && x.reviewCount === 1 &&
             diagnostic.messages.at(-1).content.includes('Persistent recovery — diagnostic only') &&
-            !diagnostic.tools && !('max_completion_tokens' in diagnostic) && !('max_tokens' in diagnostic) &&
+            !diagnostic.tools && diagnostic.max_completion_tokens === (limit||undefined) && !('max_tokens' in diagnostic) &&
             action.tools?.length && action.max_completion_tokens === maxTokens &&
             reviewLimits.at(-1) === 16384;
         }, {...persistent, persistentJob:job, maxTokens});
     } finally {
       steeringProbe = undefined;
+      await saveSettings({planCheckTokens:6144});
     }
   }
   for(const invalid of [[],[997]]) {
@@ -1308,6 +1340,24 @@ await test('VeniceWeb agent harness', async t => {
       jsWrite('const foo = 6;'),inspect,checklist(true),'foo를 6으로 수정하고 확인했습니다.',...(p?['INV_FINAL']:[])];
     const done=x=>complete(x)&&(!p||x.verified)&&x.plan.investigation?.phase==='verify'&&
       x.tools.filter(z=>z==='write_file/done').length===1;
+    const startTitles=checklist()[0][1].steps.map(x=>x.title);
+    const intro=Array.from({length:43},(_,i)=>'// paragraph '+(i+70)).join('\n');
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),intro+'\nconst foo = 1;\n');
+    const checkLine=n=>[['assert_state',{path:'demo.js',check:'contains',expected:'// paragraph '+n+'\nconst foo = 6;'}]];
+    const changed=jsWrite(intro+'\nconst foo = 6;\n');
+    let normalized=false,verifiedLines;
+    await trial(label+' · 문자열 계획과 주변 행 단언 정정 후 실제 코드와 조사 상태 검증',newTask+' 설명은 유지해.',
+      [[['update_plan',{steps:startTitles}]],[...readDemo,...refs],diagnosis(),...(p?['INV_OK']:[]),
+        changed,checkLine(113),readDemo,checkLine(112),inspect,checklist(true),
+        'foo를 6으로 수정했습니다. 설명은 보존됐고 구문 진단을 통과했습니다.',...(p?['INV_FINAL']:[])],
+      '모든 단계 유지, 원래 검사 실패는 남기고 같은 변경 영역의 독립 검증으로 완료',
+      x=>done(x)&&normalized&&verifiedLines?.prefix===43&&x.tools.includes('assert_state/error')&&x.tools.includes('assert_state/done'),
+      {persistentMode:p,onEvent(event,d){
+        if(event!=='tool_result')return;
+        if(d.meta?.planNormalized)normalized=true;
+        if(d.meta?.lineProof)verifiedLines=d.meta.lineProof;
+      }});
+    fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
     await trial(label+' · 이전 보류 계획 ID를 재사용하는 별도 요청',newTask,
       [[['update_plan',{title:'새 프로젝트 작업',steps:freshSteps}]],...program],
       '이전 완료 상태와 분리',x=>done(x)&&x.choices[0]==='update_plan'&&x.plans[0].steps.length===5&&x.plans[0].steps[0].status==='in_progress'&&
@@ -1361,6 +1411,7 @@ await test('VeniceWeb agent harness', async t => {
       }});
     fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
     assert.ok(preflights.length>priorReviews);
+    assert.ok(preflightLimits.slice(priorReviews).every(limit=>limit===6144));
     for(const {planValidation:v} of preflights.slice(priorReviews)){
       assert.equal(v.first.attempt,1);
       assert.equal(v.first.accepted,true);
@@ -1403,7 +1454,7 @@ await test('VeniceWeb agent harness', async t => {
       const report=diagnosis(fresh?'사용처와 선언부 대조 완료':'초기 선언 확인')[0][1];
       return [['update_plan',{...report,investigation:{...report.investigation,targets,sources}}]];
     };
-    const seenReads=[],denials=[];
+    const seenReads=[],denials=[],planTimes=[];
     let approvals=0;
     await trial(label+' · FULL 사전 검수 보완 시 이전 두 파일을 다시 읽지 않고 빠진 사용처만 확인 후 실행',newTask,
       [checklist(),[...readDemo,['read_file',{path:'helper.js'}],...refs],linked(),'INV_GAP',
@@ -1411,10 +1462,13 @@ await test('VeniceWeb agent harness', async t => {
        jsWrite('const foo = 6;'),inspect,checklist(true),'변경 및 검증 완료',...(p?['INV_FINAL']:[])],
       '권한 요청 없음, 조회 3건, 수정 1회, 검증 완료',
       x=>done(x)&&approvals===0&&seenReads.sort().join(',')==='caller.js,demo.js,helper.js'&&
-        denials.length===1&&/Reuse 2 prior/.test(denials[0])&&/Full Auto is active for this turn/.test(lastAgentPrompt),
+        denials.length===1&&/Reuse 2 prior/.test(denials[0])&&/Full Auto is active for this turn/.test(lastAgentPrompt)&&
+        planTimes.some(m=>m.planElapsedMs>=0&&m.planReviewMs==null)&&
+        planTimes.filter(m=>m.planReviewMs>=0&&m.planElapsedMs>=m.planReviewMs).length===2,
       {persistentMode:p,permissionMode:'full-auto',onEvent(event,d){
         if(event==='approval_required')approvals++;
         if(event==='tool_result'&&d.name==='read_file')seenReads.push(d.meta.path);
+        if(event==='tool_result'&&d.name==='update_plan')planTimes.push(d.meta);
         if(event==='tool_result'&&d.name==='update_plan'&&d.status==='error')denials.push(d.output);
       }});
     fs.writeFileSync(path.join(workspacePath,'demo.js'),'const foo=1;');
@@ -1740,7 +1794,14 @@ await test('VeniceWeb agent harness', async t => {
     put('codec.mjs',"import {Buffer} from 'node:buffer';import assert from 'node:assert/strict';assert.equal(Buffer.from('aa').length,2);");
     put('bad.mjs',"import {notReal} from 'node:crypto';import typo from 'node:missing-native';import pkg from 'missing-library';\n/** @type {number} */\nconst wrong='text';");
     put('view.js','document.title=process.version;');
+    await assert.rejects(inspectProject(dir,{operation:'diagnostics',path:'codec.mjs',config:'tsconfig.json'}),
+      e=>e.missingProjectConfig===true&&e.message.includes('automatic discovery'));
+    await assert.rejects(inspectProject(dir,{operation:'diagnostics',path:'codec.mjs',config:'../tsconfig.json'}),
+      e=>!e.missingProjectConfig);
     const mixed=await diagnose();
+    const auto=await inspectProject(dir,{operation:'diagnostics',path:'bad.mjs',config:'.'});
+    assert.ok(auto.meta.noEvidence&&auto.meta.counts.some(c=>c.count>0));
+    await assert.rejects(()=>inspectProject(dir,{operation:'diagnostics',path:'bad.mjs',config:'missing.json'}));
     assert.match(mixed.nodeTypes,/^bundled @types\/node /);
     assert.deepEqual(mixed.items.filter(x=>x.path==='bad.mjs').map(x=>x.code).sort(),[2305,2307,2307,2322]);
     assert.ok(mixed.items.some(x=>x.path==='view.js'&&/process/.test(x.message)));
@@ -2120,6 +2181,89 @@ await test('VeniceWeb agent harness', async t => {
     opts.readCache.clear();
     assert.match((await lookup('calc.js')).output,/fixture body/);
   });
+  for(const persistent of [false,true]){
+    await t.test((persistent?'Persistent':'일반')+' · 검증 전용 문맥에 동일 버전 이전 범위와 긴 원문, 검색 및 실행 근거를 전달',async()=>{
+      const {createInvestigation}=await local('agentInvestigation');
+      const {rangeBook,forgetPlanRanges}=await local('planEvidence');
+      const {readWorkspaceFile}=await local('workspace');
+      const root=fs.mkdtempSync(path.join(tmp,'review-')),id='review-'+persistent;
+      const file=path.join(root,'price.js');
+      const original='const secretPrior = 42;\n// DO_NOT_FILL\n'+('a'.repeat(53000))+' tailEvidence\n';
+      fs.writeFileSync(file,original);
+      fs.writeFileSync(path.join(root,'client.js'),"import './price.js';");
+      const start=()=>{
+        const book=rangeBook(id,root),seen=[];
+        const i=createInvestigation({book,root,roots:[root],persistent,work:{requestedChange:true},goal:'계산 수정',
+          observed:new Map(),review:async data=>{seen.push(data);return null}});
+        i.begin();
+        return {i,seen,book,read:async(p,l)=>{
+          const x=await readWorkspaceFile(root,p,l,l);
+          i.observe({name:'read_file',args:{path:p},output:x.numbered,meta:{sha256:x.sha256,path:p,startLine:x.startLine,endLine:x.endLine}},true);
+        }};
+      };
+      const first=start();await first.read('price.js',1);first.book.flush();
+      const plan={steps:[{status:'in_progress'}]},report={targets:['price.js','client.js'],sources:['price.js','client.js'],
+        cause:'price.js '+ 'x'.repeat(750)+' causeTail',impact:'affects client.js',verification:'check displayed price'};
+      const second=start();await second.read('client.js',1);second.i.begin();
+      assert.match(await second.i.analyze(report,plan),/Missing prior/);
+      await second.read('price.js',3);
+      for(let n=0;n<16;n++){
+        second.i.observe({name:'grep_search',args:{pattern:'lookup'+n},output:'z'.repeat(1900)+' hit'+n},true);
+        second.i.observe({name:'run_tests',args:{},meta:{testPassed:true},output:'checked '+n},true);
+      }
+      second.book.flush();
+      second.i.begin();assert.equal(await second.i.analyze(report,plan),null);
+      const data=second.seen[0],src=data.sources.find(x=>x.path==='price.js');
+      assert.match(src.previousRanges,/secretPrior/);assert.doesNotMatch(JSON.stringify(data),/DO_NOT_FILL/);
+      assert.doesNotMatch(src.previousRanges,/tailEvidence/);
+      assert.match(src.excerpt,/tailEvidence/);assert.match(data.findings.cause,/causeTail/);
+      assert.equal(data.searches.length,16);assert.match(data.searches[0].sample,/hit0/);
+      assert.equal(data.observations.length,16);assert.equal(data.observations[0].output,'checked 0');
+      const index=path.join(tmp,'data','plan-ranges');
+      for(const n of fs.readdirSync(index))assert.doesNotMatch(fs.readFileSync(path.join(index,n),'utf8'),/price\.js|secretPrior/);
+      const noPrior=async()=>{
+        const other=start();await other.read('price.js',3);await other.read('client.js',1);
+        other.i.begin();assert.equal(await other.i.analyze(report,plan),null);
+        assert.ok(other.seen[0].sources.every(x=>!x.previousRanges));
+      };
+      fs.writeFileSync(file,original.replace('42','43'));await noPrior();
+      fs.writeFileSync(file,original);forgetPlanRanges(id);await noPrior();
+    });
+  }
+  await t.test('검증 전용 컨텍스트 · 원문 전송, 분할과 종합, 일부 실패 시 판정 중단',async()=>{
+    const src=('a😀b'+'c'.repeat(90)+'\n').repeat(600);
+    const evidence={goal:'fix',findings:{cause:'abcdef'},sources:[{path:'x.js',excerpt:src}]};
+    let progress,fragments=[],synthesis=0,bad=false,overflow=false;
+    const usage={prompt_tokens:0,completion_tokens:0,total_tokens:0};
+    const run=availableContextTokens=>reviewInvestigation('mock',evidence,{availableContextTokens},usage,undefined,{progress:s=>progress=s});
+    try{
+      steeringProbe=body=>{
+        const data=JSON.parse(body.messages[1].content);
+        assert.equal(body.tools,undefined);
+        let reply={pass:true,gap:''};
+        if(data.parts){
+          fragments.push(...data.parts.filter(r=>r.field==='excerpt').map(x=>x.text));
+          if(!bad)reply={notes:'checked part',conflicts:[]};
+        }else if(data.reports){
+          synthesis++;
+          assert.ok(data.reports.length>1);
+          reply={pass:false,gap:'unsupported price'};
+        }else{
+          assert.equal(data.sources[0].excerpt,src);
+          if(overflow)return Response.json({error:{message:'context length exceeded',code:'context_length_exceeded'}},{status:400});
+        }
+        const chunk={choices:[{delta:{content:JSON.stringify(reply)},finish_reason:'stop'}],usage:{prompt_tokens:312,completion_tokens:27}};
+        return new Response('data: '+JSON.stringify(chunk)+'\n\ndata: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+      };
+      assert.equal(await run(128000),null);assert.equal(progress.requests,1);assert.equal(progress.input,312);
+      assert.equal(await run(8192),'unsupported price');assert.equal(fragments.join(''),src);
+      assert.ok(progress.windows>1);assert.equal(progress.phase,'synthesis');
+      assert.equal(progress.total,312*progress.requests);
+      overflow=true;fragments=[];
+      assert.equal(await run(128000),'unsupported price');assert.equal(fragments.join(''),src);
+      bad=true;await assert.rejects(run(8192),/Incomplete evidence window/);assert.equal(synthesis,2);
+    }finally{steeringProbe=undefined}
+  });
   await t.test('새 코드 생성, 도구별 사전 조사, 독립 검수 거절과 재조사',async()=>{
     const {createInvestigation,changePaths}=await local('agentInvestigation');
     const root=fs.mkdtempSync(path.join(tmp,'new-code-'));
@@ -2280,6 +2424,18 @@ await test('VeniceWeb agent harness', async t => {
     const mode=isPersistent?'Persistent':'일반';
     const config={persistentMode:isPersistent};
     const answers=isPersistent?['REVIEW_PASS']:[claim];
+    await trial(mode+' 검증 복구 · 기술 문제를 승인으로 보류하지 않고 후속 조회 후 수정',
+      prompt,[checklist(),[['update_plan',{ready_for_approval:true,summary:'셸 도구가 없어 검증 실행 권한이 필요합니다.'}],
+        ...write('b'),...readA],write('a'),finish,claim,...(isPersistent?['INV_FINAL']:[])],
+      '승인 우회 없이 같은 묶음 쓰기를 차단하고 조사를 계속',
+      x=>complete(x)&&x.a==='new'&&x.b==='old'&&x.tools.includes('update_plan/error')&&
+        x.tools.includes('read_file/done')&&x.tools.filter(k=>k==='write_file/done').length===1&&
+        !x.plans.some(p=>p?.readyForApproval),{...config,permissionMode:'full-auto'});
+    await trial(mode+' 검증 복구 · 사용자가 요청하지 않은 추정 크기로 변경되지 않은 입력을 재작업하지 않음',
+      prompt,[write('a'),[['read_file',{path:'b.txt'}]],[['assert_state',{path:'b.txt',check:'bytes',expected:'140'}]],
+        finish,claim,...(isPersistent?['REVIEW_PASS']:[])],
+      '원래 실패 결과는 보존하고 실제 내용과 수정 목표 확인 후 완료',
+      x=>complete(x)&&x.tools.includes('assert_state/error')&&x.a==='new'&&x.b==='old',config);
     await trial(mode+' 원래 문자열 소멸과 파일 삭제를 구분',prompt,
       [write('a'),readA,[['assert_state',{path:'a.txt',check:'contains',expected:'new'}],
         ['assert_state',{path:'a.txt',check:'absent',expected:'old'}]],finish,claim,...(isPersistent?['REVIEW_PASS']:[])],

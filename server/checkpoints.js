@@ -1,5 +1,5 @@
 import {withWorkspaceWrite} from './workspaceWrites.js';
-import { scopedPath } from './agentChecks.js';
+import { scopedPath, textFile } from './agentChecks.js';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
@@ -45,6 +45,26 @@ function objectDir(id) {
 function blob(id,hash){
   if(!/^[a-f0-9]{64}$/.test(hash))throw Error('Invalid snapshot hash');
   return path.join(objectDir(id),hash);
+}
+// Read only the latest matching preimage. Never roll back, search another
+// branch, or fall back to an older version when the latest one is ambiguous.
+export async function priorCheckpoint(sessionId,root,relative,visible,signal){
+  if(!sessionId||!root||!relative||!visible?.length)return;
+  const target=keyOf(path.resolve(root,relative));
+  for(const cp of loadCheckpoints(sessionId)){
+    if(cp.sessionId!==sessionId||cp.restoredAt||cp.version!==2)continue;
+    const file=cp.files?.find(f=>f.workspace&&f.relativePath&&keyOf(f.workspace)===keyOf(root)&&
+      keyOf(path.resolve(f.workspace,f.relativePath))===target);
+    if(!file)continue;
+    if(!visible.includes(cp.label)||cp.incompleteShell||!file.existed||file.fullPath&&keyOf(file.fullPath)!==target)return;
+    const source=blob(cp.id,file.beforeHash);
+    const st=await stat(source);
+    if(!st?.isFile()||st.size>2*1024*1024||(await stat(objectDir(cp.id)))?.isSymbolicLink())return;
+    const bytes=await fsp.readFile(source,{signal});
+    if(sha(bytes)!==file.beforeHash||bytes.includes(0))return;
+    return {before:file.beforeHash,after:file.afterHash,at:cp.createdAt,
+      text:new TextDecoder('utf-8',{fatal:true}).decode(bytes)};
+  }
 }
 // What the run has captured so far, beside the snapshots. A checkpoint only enters the session's list when the
 // run ends: if the server stops before that, the next start builds it from this file (recoverCheckpoints).
@@ -93,6 +113,35 @@ export function createTurnCheckpointRecorder(sessionId, runId, promptSummary = '
   };
   const record={
     get id(){return id},
+    // Prove which complete lines are byte-identical to this turn's original
+    // snapshot. No diff text or historical source leaves the checkpoint.
+    async unchangedLines(root,file,revision,signal){
+      if(!root||!file||!revision)return;
+      const {resolved}=scopedPath(root,file);
+      const entry=captured.get(keyOf(resolved));
+      if(!entry||entry.outside||keyOf(entry.workspace)!==keyOf(root)||entry.afterHash!==revision||
+          !entry.beforeHash||entry.beforeHash==='directory'||entry.beforeHash===revision)return;
+      const max=2*1024*1024,source=blob(id,entry.beforeHash);
+      const prev=await fsp.stat(source);
+      if(!prev.isFile()||prev.size>max)return;
+      const {text,info}=await textFile(root,file,max);
+      if(info.sha256!==revision)return;
+      const old=await fsp.readFile(source,{signal});
+      if(old.length>max||old.includes(0)||sha(old)!==entry.beforeHash)return;
+      const original=new TextDecoder('utf-8',{fatal:true}).decode(old);
+      // Byte offsets and line counts must agree even for CRLF and BOMs.
+      if(Buffer.byteLength(original)!==old.length||Buffer.byteLength(text)!==info.bytes)return;
+      const a=original.split('\n'),b=text.split('\n');
+      if(a.at(-1)==='')a.pop();
+      if(b.at(-1)==='')b.pop();
+      const n=Math.min(a.length,b.length);
+      const equal=(i,j)=>a[i]===b[j]&&(i<a.length-1||original.endsWith('\n'))===(j<b.length-1||text.endsWith('\n'));
+      let prefix=0,suffix=0;
+      while(prefix<n&&equal(prefix,prefix))prefix++;
+      while(prefix+suffix<n&&equal(a.length-1-suffix,b.length-1-suffix))suffix++;
+      if(!prefix&&!suffix)return;
+      return {before:entry.beforeHash,after:revision,oldLines:a.length,lines:b.length,prefix,suffix};
+    },
     snapshot(){
       if(!captured.size)return;
       return {id,sessionId:sid,incompleteShell,files:[...captured.values()]};

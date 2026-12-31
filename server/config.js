@@ -32,6 +32,9 @@ export function ensureDataDirs() {
 
 ensureDataDirs();
 
+export const DEFAULT_PLAN_CHECK_TOKENS = 6144;
+export const validPlanCheckTokens = n => Number.isInteger(n) && (n === 0 || (n >= 1500 && n <= 50000));
+
 const DEFAULT_SETTINGS = {
   apiKey: '',
   baseUrl: 'https://api.venice.ai/api/v1',
@@ -81,6 +84,7 @@ const DEFAULT_SETTINGS = {
   autoCompactTokens: null, // automatic /compact at this many context tokens; null = the model's usable limit, 0 = never (per session: token menu or /compact <N>)
   agentStepLimit: 512, // model requests per agent run before it pauses (1-999; 0 = no limit)
   persistentStepLimit: 0, // model requests per Persistent run (1-9999; 0 = no limit)
+  planCheckTokens: DEFAULT_PLAN_CHECK_TOKENS, // per preflight or recovery, 0 = provider default
   compactKeepTokens: 0, // recent tokens kept after /compact; 0 = 12k (manual) / 24k (automatic)
   suggestEnabled: true, // after a turn, the composer shows a faded next-message suggestion (Tab / ">" fills it in)
   suggestModel: '', // model for it; '' = first live low-cost model, '@session' = the session's model (suggestNext.js)

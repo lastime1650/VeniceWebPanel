@@ -10,6 +10,37 @@ const inspections=new Set(['read_file','list_directory','search_files','grep_sea
   'artifact_diff','git_status','read_output','assert_state','tool_search','recall_evidence']);
 export const planInspection=name=>inspections.has(name);
 
+// A plain list of titles carries no evidence about completion. Convert only
+// unambiguous rows, atomically, before schema validation and plan merging.
+// Do not extract statuses, permissions or actions from prose/checkboxes.
+export function normalizePlanRows(args){
+  if(!args||typeof args!=='object')return args;
+  let out=args;
+  for(const field of ['steps','append_steps']){
+    const rows=args[field];
+    if(!Array.isArray(rows))continue;
+    const mapped=[];
+    for(let item of rows){
+      if(typeof item==='string'){
+        const title=item.trim();
+        if(!title||title.length>160||/^[\[{]|[\r\n]/.test(title))return args;
+        item={title};
+      }else if(item&&typeof item==='object'&&!Array.isArray(item)){
+        if(!Object.hasOwn(item,'title')&&typeof item.step==='string'&&
+          Object.keys(item).every(k=>k==='step'||k==='id'||k==='status')){
+          const {step,...rest}=item;
+          item={...rest,title:step};
+        }
+        if(field==='steps'&&item.status==='completed')item={...item,status:'done'};
+      }
+      if(typeof item?.title!=='string'||!item.title.trim())return args;
+      mapped.push(item);
+    }
+    if(mapped.some((item,i)=>item!==rows[i]))out={...out,[field]:mapped};
+  }
+  return out;
+}
+
 // A single row (or a subset of existing rows) is progress, not a new
 // checklist. Merge it in place so omitted investigation/test steps survive.
 // A new multi-row revision still goes through the general reconciler.
@@ -142,6 +173,8 @@ export function misstatesToolApproval(answer,goal){
   if(/승인|허락|허가|동의|묻고|물어봐|물어보|확인받|멈춰|대기해|보류해|\b(?:approve|approval|permission|consent|confirm|ask first|wait for)\b/i.test(goal))return false;
   const t=String(answer||'');
   if(/관리자|시스템 권한|운영체제|로그인|인증|배포|결제|외부 서비스|필요(?:가)?\s*없|필요하지\s*않|승인\s*없이|\b(?:UAC|administrator|elevation|login|deploy|OAuth|EACCES|no approval|without approval)\b/i.test(t))return false;
+  if(/(?:검수|검증|오탐|근거|도구 제한|assert_state|false positive|verification|evidence)/i.test(t)&&
+     /(?:승인\s*요청|사용자(?:의)?\s*확인(?:을|이)?\s*(?:필요|요청|기다)|승인해\s*주|(?:your|user)\s+(?:approval|confirmation)\s+(?:is\s+)?(?:needed|required))/i.test(t))return true;
   return /(?:사용자|도구|툴|실행|하네스|update[_ ]?plan|조사|작업)\s*(?:의\s*)?(?:실행\s*)?승인(?:을|이|이\s*다시)?\s*(?:필요|요청|기다|대기|거절|거부|받아)|(?:도구|툴|실행|계획|작업)(?:을|를)?\s*승인해\s*주|\b(?:need|require|awaiting|waiting for)(?:s|ed)?\s+(?:the\s+)?(?:your|user|tool)\s+approval\b/i.test(t);
 }
 
@@ -220,7 +253,7 @@ export function createPlanWatch(saved) {
       if(!initial && !provisional && !revision && !single && counters.since<(plan?8:2))return;
       counters.since=0;
       const hint=initial
-        ? 'Before doing any work call update_plan with the complete ordered steps. Use separate concrete milestones for each requirement and verification, one in_progress and the others pending. Do not report work as done in advance.'
+        ? 'Before doing any work call update_plan with the complete ordered steps array (at least two objects with title and status). Use separate concrete milestones for each requirement and verification, one in_progress and the others pending. Do not report work as done in advance.'
         : revision && plan?.steps?.length && !provisional && !plan.steps.some(s=>s.status==='cancelled')
         ? 'Call update_plan now to incorporate the new instruction. For additional work use append_steps with just the NEW milestones and verification. For changes to existing milestones send a current title, summary and revised full steps array. Replace superseded targets in the title and remaining steps. Respect the requested update method. Preserve completed work with status "done". Do not use just advance or summary.'
         : provisional || !plan || single || revision

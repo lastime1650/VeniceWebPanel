@@ -131,6 +131,20 @@ export type MessagePart =
   /** Messages delivered into the running turn (message.directives ids): user steering, session reports */
   | { type: 'inputs'; ids: string[] };
 
+export interface ReviewMemorySummary {
+  key: string;
+  sequence: number;
+  link: 'new' | 'related' | 'return' | 'continue' | 'restored' | 'ambiguous' | 'plan';
+  instructions: number;
+  preferences: number;
+  files: number;
+  open: number;
+  addressed: number;
+  invalidated: number;
+  tests: number;
+  storage: 'pending' | 'saved' | 'retry';
+}
+
 export interface ChatMessage {
   /** While a turn runs: what its requests carry, measured (server mirror; gone when the turn ends) */
   liveContext?: { steps: number; firstStep: number; lastStep: number };
@@ -158,6 +172,7 @@ export interface ChatMessage {
   outcome?: RunOutcome;
   chatWarning?: string;
   chatReconciled?: boolean;
+  reviewMemory?: ReviewMemorySummary;
   verified?: boolean;
   model?: string;
   error?: RunErrorInfo;
@@ -411,6 +426,7 @@ export interface PublicSettings {
   autoCompactTokens?: number | null;
   /** Model requests per agent run before it pauses: 1-999, 0 = no limit (default 512) */
   agentStepLimit?: number;
+  planCheckTokens?: number;
   askUserEnabled?: boolean;
   askUserAuto?: boolean;
   askUserSeconds?: number;

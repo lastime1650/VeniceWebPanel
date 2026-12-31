@@ -149,7 +149,9 @@ export function createCatalog(allowed,{adaptive=false,text='',prior=[]}={}){
     matching.sort((a,b)=>Number(b.toLowerCase()===q)-Number(a.toLowerCase()===q));
     const names=matching.slice(0,24);
     const activated=names.filter(add);
-    return {output:JSON.stringify({groups,matches:names,activated,truncated:matching.length>names.length}),
+    const exhausted=active.length===byName.size;
+    return {output:JSON.stringify({groups,matches:names,activated,truncated:matching.length>names.length,
+      ...(exhausted?{allAvailableToolsLoaded:true}:{})}),
       meta:{noEvidence:true,catalogExpanded:activated.length}};
   }
   return {active,add,search,syncCustom,snapshot:()=>new Map(pins),loaded:()=>[...loaded],get size(){return byName.size},

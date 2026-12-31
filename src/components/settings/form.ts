@@ -11,6 +11,7 @@ export interface SettingsForm {
   workspacePath: string;
   permissionMode: PermissionMode;
   agentStepLimit: string;
+  planCheckTokens: string;
   askUserEnabled: boolean;
   askUserAuto: boolean;
   askUserSeconds: string;
@@ -52,6 +53,13 @@ export type Draft = Partial<SettingsForm>;
 export const SECRETS = ['apiKey', 'telegramBotToken', 'discordWebhookUrl'] as const satisfies readonly FormKey[];
 
 const CDP_URL = 'http://127.0.0.1:9222';
+export const DEFAULT_PLAN_CHECK_TOKENS = 6144;
+
+export function planCheckTokens(text: string): number | null {
+  if (!text.trim()) return DEFAULT_PLAN_CHECK_TOKENS;
+  const n = Number(text);
+  return Number.isInteger(n) && (n === 0 || (n >= 1500 && n <= 50000)) ? n : null;
+}
 
 /** Whole number from 0 to max (0 = no limit); empty or invalid text gives the default */
 function steps(text: string, max: number, fallback: number): number {
@@ -103,6 +111,7 @@ const FIELDS: { [K in FormKey]: Field<SettingsForm[K]> } = {
   askUserAutonomous: offUnless('askUserAutonomous'),
   askUserFrequency: { shown: s=>s.askUserFrequency??'normal' },
   agentStepLimit: { shown: (s) => String(s.agentStepLimit ?? 512), stored: (v) => steps(v, 999, 512) },
+  planCheckTokens: { shown: s => String(s.planCheckTokens ?? DEFAULT_PLAN_CHECK_TOKENS), stored: planCheckTokens },
   persistentStepLimit: { shown: (s) => String(s.persistentStepLimit ?? 0), stored: (v) => steps(v, 9999, 0) },
   autoInjectMemory: onUnless('autoInjectMemory'),
   hooksEnabled: onUnless('hooksEnabled'),
@@ -165,6 +174,8 @@ export function patchOf(draft: Draft, keys: readonly FormKey[]): Record<string, 
 
 /** Why an edit cannot be saved */
 export function problemOf(draft: Draft, keys: readonly FormKey[]): string {
+  if (keys.includes('planCheckTokens') && planCheckTokens(draft.planCheckTokens ?? '') === null)
+    return '플랜 검증 한도는 0(무제한) 또는 1,500~50,000 사이의 정수로 입력해 주세요.';
   if (keys.includes('workspacePath') && !draft.workspacePath?.trim()) return '작업 폴더를 적어 주세요.';
   return '';
 }

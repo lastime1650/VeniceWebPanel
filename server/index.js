@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import {forgetPlanRanges} from './planEvidence.js';
 import {answerQuestion, questionSnapshot, subscribeQuestions} from './questions.js';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,7 @@ import {
   DATA_DIR,
   MEDIA_DIR,
   getPublicSettings,
+  validPlanCheckTokens,
   loadSettings,
   saveSettings,
   loadSessions,
@@ -317,6 +319,7 @@ app.post('/api/settings', asyncRoute(async (req, res) => {
     'compactKeepTokens',
     'agentStepLimit',
     'persistentStepLimit',
+    'planCheckTokens',
     'autoCompactTokens',
     'suggestEnabled',
     'suggestModel',
@@ -359,6 +362,9 @@ app.post('/api/settings', asyncRoute(async (req, res) => {
     const n = Number(patch[key]);
     if (!Number.isInteger(n) || n < 0 || n > max) return res.status(400).json({ error: `${label}는 0~${max} 사이의 정수입니다 (0은 무제한).` });
     patch[key] = n;
+  }
+  if (patch.planCheckTokens !== undefined && !validPlanCheckTokens(patch.planCheckTokens)) {
+    return res.status(400).json({ error: '플랜 검증 한도는 0(무제한) 또는 1,500~50,000 사이의 정수입니다.' });
   }
   if (patch.dailyBudgetUsd !== undefined) {
     const n = Number(patch.dailyBudgetUsd);
@@ -627,6 +633,7 @@ app.delete('/api/sessions/:id', asyncRoute(async (req, res) => {
     if (idx >= 0) sessions.splice(idx, 1);
   });
   removeArchive(req.params.id);
+  forgetPlanRanges(req.params.id);
   forgetTurns(req.params.id);
   res.json({ ok: true });
 }));
@@ -939,7 +946,7 @@ app.post('/api/chat/stream', async (req, res) => {
         if (targetModel !== routed.modelId) {
           const models = await fetchModels('text', false, control.signal).catch(() => []);
           const spec = models.find(m => m.id === routed.modelId)?.model_spec;
-          capabilities = spec ? { ...spec.capabilities, availableContextTokens: spec.availableContextTokens }
+          capabilities = spec ? { ...spec.capabilities, availableContextTokens: spec.availableContextTokens, maxCompletionTokens: spec.maxCompletionTokens }
             : { ...capabilities, supportsVision: false };
         }
         targetModel = routed.modelId;

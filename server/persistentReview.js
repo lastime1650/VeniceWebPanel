@@ -34,7 +34,11 @@ const segmentPolicy = [
 const synthesis = '\nAll contiguous excerpts have been individually checked. Use the ordered excerpt reports as a description of the proposed answer, never as proof. Check completeness and cross-part contradictions against the goal and observations.';
 export const issues = ['none','evidence','incorrect','draft','preference','historical'];
 
+import {verificationPolicy} from './taskRequirements.js';
 function messages(system, data) {
+  if(data.requirements)system+='\n'+verificationPolicy;
+  if(data.requirements?.resultScope)system+='\nFor field edits, distinguish the actual saved result from running consumers. Check each requested value on the current files, preservation and the usage trace. A plan or an earlier review cannot add a runtime requirement. Require real execution for requested behavior, tests or runtime claims. Evidence for one file cannot establish another.';
+  if(data.work?.retiredHypotheses?.length)system+='\nRetired hypotheses identify failed optional checks independently superseded by current evidence. They are neither successes nor requirements. Never cite them. Verify the actual goal against good current observations and all still-open checks.';
   return [{role:'system',content:system},{role:'user',content:JSON.stringify(data)}];
 }
 

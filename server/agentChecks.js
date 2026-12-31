@@ -47,7 +47,7 @@ export function scopedPath(root,file) {
 }
 
 const digest=b=>createHash('sha256').update(b).digest('hex');
-async function textFile(root,file,max=512*1024) {
+export async function textFile(root,file,max=512*1024) {
   const {resolved,relative}=scopedPath(root,file);
   const st=await fsp.stat(resolved);
   if(!st.isFile()||st.size>max)throw new Error('Expected a regular text file no larger than '+max+' bytes.');
@@ -57,15 +57,33 @@ async function textFile(root,file,max=512*1024) {
     info:{path:relative,sha256:digest(data),bytes:data.length}};
 }
 
+// A model sometimes includes its own quotes or pattern delimiters in a
+// literal check. Record only the relation to the exact, complete file. Do
+// not interpret a pattern, modify the check, or return the source.
+function enclosesInput(expected,content){
+  if(!content||content.length>=expected.length||!/[\p{L}\p{N}]/u.test(content))return false;
+  const at=expected.indexOf(content);
+  if(at<1)return false;
+  const pair={'(':')','[':']','{':'}','^':'$',"'":"'","\"":"\"","`":"`",'“':'”','‘':'’'};
+  let end=expected.length;
+  for(let i=0;i<at;){
+    if(!pair[expected[i]]||pair[expected[i]]!==expected[--end])return false;
+    i+=i+3<=at&&expected.startsWith('(?:',i)?3:1;
+  }
+  return end===at+content.length;
+}
+
 export async function assertState(root,{path:file,check,expected,whole=false},signal) {
-  if(!checks.includes(check))throw new Error('Unknown assertion.');
+  const invalid=message=>{throw Object.assign(new Error(message),{invalidAssertion:true})};
+  if(!checks.includes(check))invalid('Unknown assertion.');
   if(['contains','not_contains','sha256','bytes'].includes(check) && (typeof expected!=='string'||!expected||expected.length>4096))
-    throw new Error('Supply expected as a non-empty string up to 4096 characters.');
-  if(check==='sha256'&&!/^[a-f0-9]{64}$/i.test(expected))throw new Error('Expected a SHA-256 value.');
-  if(check==='bytes'&&!/^\d{1,16}$/.test(expected))throw new Error('Expected an integer byte count.');
+    invalid('Supply expected as a non-empty string up to 4096 characters.');
+  if(check==='sha256'&&!/^[a-f0-9]{64}$/i.test(expected))invalid('Expected a SHA-256 value.');
+  if(check==='bytes'&&!/^\d{1,16}$/.test(expected))invalid('Expected an integer byte count.');
   const {resolved,relative}=scopedPath(root,file);
   const stat=await fsp.stat(resolved).catch(err=>{if(err.code!=='ENOENT')throw err;return null});
   const facts={path:relative,check,exists:!!stat,bytes:stat?.size};
+  let enclosed=false;
   let pass=check==='absent'?!stat:check==='exists'&&!!stat?.isFile();
   if(stat?.isFile()){
     if(check==='bytes')pass=stat.size===Number(expected);
@@ -73,17 +91,27 @@ export async function assertState(root,{path:file,check,expected,whole=false},si
       const {text,info}=await textFile(root,file,2*1024*1024);
       facts.sha256=info.sha256;
       const at=text.indexOf(expected);
-      pass=check==='not_contains' ? at===-1 : whole ? text.replace(/\r?\n$/,'')===expected : at!==-1;
-      if(pass&&at!==-1)facts.line=text.slice(0,at).split('\n').length;
+      const full=text.replace(/\r?\n$/,'');
+      pass=check==='not_contains' ? at===-1 : whole ? full===expected : at!==-1;
+      if(!pass&&!whole&&check==='contains')enclosed=enclosesInput(expected,full);
+      if(pass&&at!==-1){
+        facts.line=text.slice(0,at).split('\n').length;
+        if(at===0&&full===expected)facts.wholeFile=true;
+      }
     }
-    if(check==='sha256'){
+    // A guessed byte count must not be retired against a different revision
+    // of equal size. Only hash bounded failures here. Larger inputs retain
+    // their original blocking result unless the exact check passes.
+    if(check==='sha256'||(check==='bytes'&&!pass&&stat.size<=2*1024*1024)){
       const hash=createHash('sha256');
       for await(const part of fs.createReadStream(resolved,{signal}))hash.update(part);
       facts.sha256=hash.digest('hex');
-      pass=facts.sha256===expected.toLowerCase();
+      if(check==='sha256')pass=facts.sha256===expected.toLowerCase();
     }
   }
-  return {output:JSON.stringify({...facts,pass}),meta:{path:relative,asserted:pass,noEvidence:!pass,sha256:facts.sha256}};
+  return {output:JSON.stringify({...facts,pass}),meta:{path:relative,asserted:pass,noEvidence:!pass,sha256:facts.sha256,
+    ...(facts.line?{line:facts.line}:{}),...(facts.wholeFile?{wholeFile:true}:{}),...(enclosed?{enclosedInput:true}:{}),
+    ...(!pass?{exists:facts.exists,bytes:facts.bytes}:{})}};
 }
 
 // A null digest denotes a first check of an explicit user request. Only expose the

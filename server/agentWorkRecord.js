@@ -1,6 +1,8 @@
 import {changedEvidence} from './persistentJournal.js';
 import path from 'node:path';
-import {assertState} from './agentChecks.js';
+import {assertState,textFile} from './agentChecks.js';
+import {checkFields} from './taskRequirements.js';
+import {observeReplacement,probeSummary,replacementReason} from './checkRecovery.js';
 import {assertionKey,reportedDeletions,testRunner} from './agentResults.js';
 import {callKey} from './agentContinuation.js';
 
@@ -77,6 +79,50 @@ export function checkEvidence(state,answer=''){
     const scope=[...(state.requiredRunners||[]).map(r=>r.runner),...(state.requiredTests||[])];
     open['required:tests']='요청한 테스트 실행 및 통과 기록 없음'+(scope.length?' · '+scope.join(', '):'');
   }else delete open['required:tests'];
+  if(state.contract?.runtime&&!state.runtimeProof)open['required:runtime']='요청한 실행의 성공 기록 없음';
+  else delete open['required:runtime'];
+}
+
+// Reconcile negative observations against scoped independent observations.
+// Re-read at settlement too, even for a previously retired probe, to catch
+// external drift. A different root or unknown proof format fails closed.
+export async function reconcileProbes(state,signal){
+  if(!state.probes||!state.contract||!state.workspace)return;
+  const root=canonical(state.workspace);
+  const open=state.unresolved||={};
+  const checked=new Map();
+  for(const [id,p] of Object.entries(state.probes)){
+    let reason;
+    if(p.root&&canonical(p.root)===root&&p.path&&p.hash&&!p.strict&&!state.contract.strictAssertions){
+      const k=key(root,p.path);
+      const read=state.directReads?.[k];
+      const file=state.latestFiles?.[k];
+      const goal=state.contract.structured.find(g=>key(root,g.path)===k);
+      const protectedPath=state.protectedFiles?.find(f=>key(root,f)===k);
+      try{
+        signal?.throwIfAborted();
+        if(!checked.has(k))checked.set(k,await textFile(root,p.path,2*1024*1024).catch(()=>null));
+        signal?.throwIfAborted();
+        const fresh=checked.get(k);
+        const fieldsOK=!!goal&&!open['goal:'+goal.path]&&!await checkFields(state,goal,file,read,signal);
+        if(fresh)reason=replacementReason(p,{contract:state.contract,file,...fresh,read,
+          firstRead:state.firstReadAt?.[k]<p.at?state.firstReads?.[k]:undefined,
+          goal,fieldsOK,testsOK:state.needTests&&!missingTestRecord(state),
+          protectedOK:!protectedPath||state.originalReads?.[k]===fresh.info.sha256&&!open['goal:'+protectedPath]});
+        if(reason){
+          delete open[id];
+          p.resolvedByRead=fresh.info.sha256;
+          p.reason=reason;
+          continue;
+        }
+      }catch{signal?.throwIfAborted()}
+    }
+    if(p.resolvedByRead){
+      delete p.resolvedByRead;
+      delete p.reason;
+      open[id]='재확인 필요 · '+p.path+' ('+p.kind+')';
+    }
+  }
 }
 
 function updateTestProofs(state, t, workspace, good, edited) {
@@ -124,6 +170,7 @@ function updateTestProofs(state, t, workspace, good, edited) {
 // literal without clearing a failed test, command, write or explicit assertion.
 export async function verifyFileGoals(state, goals, signal) {
   const failures = state.unresolved ||= {};
+  delete state.checkedFields;
   for (const k of Object.keys(failures)) if (k.startsWith('goal:')) delete failures[k];
   const root = state.workspace;
   let missingTarget = false;
@@ -143,8 +190,8 @@ export async function verifyFileGoals(state, goals, signal) {
     const result=await assertState(root,{path:p,check:'sha256',expected:prior},signal).catch(()=>null);
     signal?.throwIfAborted();
     if(!result?.meta.asserted) failures['goal:'+p]='변경 금지 파일 상태 불일치 · '+p;
-    else if(!state.explicitDigest){
-      for(const k of Object.keys(state.guessedHashes?.[id]||{}))delete failures[k];
+    else if(!state.explicitDigest&&!state.contract?.strictAssertions){
+      for(const [k,digest] of Object.entries(state.guessedHashes?.[id]||{}))if(digest===prior)delete failures[k];
     }
   }
   for (const goal of goals) {
@@ -157,6 +204,19 @@ export async function verifyFileGoals(state, goals, signal) {
     const confirmed = !file && (goal.check==='absent' ? observed===null :
       goal.check==='contains' && typeof observed==='string');
     const k = 'goal:' + goal.path;
+    if(goal.check==='fields'){
+      const reason=await checkFields(state,goal,written?file:null,observed,signal);
+      if(reason){
+        failures[k]=reason+' · '+goal.path;
+        if(!written&&!observed)missingTarget=true;
+      }else if(state.contract?.savedData){
+        // Binds the deterministic field and preservation checks to the exact
+        // bytes. Not evidence of execution or of any caller's behavior.
+        (state.checkedFields||=[]).push({key:pathKey,signature:state.contract.signature,
+          path:goal.path,sha256:written?file.expected:observed,write:written?file.id:undefined});
+      }
+      continue;
+    }
     if (!written && !confirmed) {
       missingTarget = true;
       failures[k] = (goal.check === 'absent' ? '삭제 기록 없음 · ' : '변경 기록 없음 · ') + goal.path;
@@ -181,7 +241,7 @@ export async function verifyFileGoals(state, goals, signal) {
       file.checks[proof].version=file.expected??null;
       delete failures['stale:'+proof];
     }
-    if (goal.whole && !state.explicitDigest && result.meta.sha256) {
+    if (goal.whole && !state.explicitDigest && !state.contract?.strictAssertions && result.meta.sha256) {
       // Exact requested content plus a fresh hash supersedes a model's
       // guessed checksum for these same bytes. Never waive a user checksum.
       for(const [id,digest] of Object.entries(state.guessedHashes?.[pathKey]||{})){
@@ -189,6 +249,7 @@ export async function verifyFileGoals(state, goals, signal) {
       }
     }
   }
+  await reconcileProbes(state,signal);
   return { missingTarget };
 }
 
@@ -198,6 +259,15 @@ export function recordWork(state,t,id,good){
   const m=t.meta||{};
   const workspace=m.workspace||state.workspace;
   if(good && workspace){
+    if(t.name==='read_file'&&m.path&&m.sha256&&!m.duplicateRead&&!m.noEvidence&&state.contract){
+      const k=key(workspace,m.path);
+      (state.directReads||={})[k]=m.sha256;
+      if(!state.latestFiles?.[k]){
+        (state.firstReads||={})[k]??=m.sha256;
+        (state.firstReadAt||={})[k]??=id;
+      }
+    }
+    if(t.name==='assert_state')observeReplacement(state,workspace,m.path,t.args||{},m,id);
     const files=t.name==='read_file'&&m.sha256?[m.path]:t.name==='artifact_diff'?[t.args?.before,t.args?.after]:[];
     if(t.name==='read_file'&&m.path&&m.sha256)
       (state.observedVersions ||= {})[key(workspace,m.path)]=m.sha256;
@@ -216,7 +286,7 @@ export function recordWork(state,t,id,good){
   const step=state.plan?.steps?.find(s=>s.status==='in_progress')?.id;
   let edited=false;
   if(good || (t.name==='run_powershell' && m.trackedChanges?.length)){
-    const put=(p,expected,check='sha256',beforeHash)=>{
+    const put=(p,expected,check='sha256',beforeHash,lineProof)=>{
       if(!p||!workspace)return;
       edited=true;
       const files=state.latestFiles ||= {};
@@ -227,6 +297,7 @@ export function recordWork(state,t,id,good){
       const initial=prior ? prior.initial : beforeHash;
       const unchanged=initial!==undefined && initial===(expected??null);
       files[k]={id,workspace,path:p,check,expected,step,checks,initial,unchanged};
+      if(lineProof&&initial===lineProof.before&&expected===lineProof.after)files[k].lineProof=lineProof;
       // Only retire a proof if the tool saw precisely that version before
       // publishing. An unrelated external change must still fail validation.
       if(beforeHash!==undefined && beforeHash!==(expected??null)){
@@ -249,9 +320,9 @@ export function recordWork(state,t,id,good){
     if(t.name==='run_powershell'&&m.trackedChanges){
       for(const f of m.trackedChanges)put(f.path,f.sha256??undefined,f.sha256?'sha256':'absent',f.beforeHash);
     }else if(t.name==='apply_edits'&&m.fileVerified){
-      for(const file of m.files||[])put(file.path,file.sha256,'sha256',file.beforeHash);
+      for(const file of m.files||[])put(file.path,file.sha256,'sha256',file.beforeHash,file.lineProof);
     }else if(t.name==='delete_file')put(m.path,undefined,'absent',m.beforeHash);
-    else if(m.fileVerified&&m.sha256)put(m.path,m.sha256,'sha256',m.beforeHash);
+    else if(m.fileVerified&&m.sha256)put(m.path,m.sha256,'sha256',m.beforeHash,m.lineProof);
     else if(t.name==='assert_state'&&m.asserted&&m.sha256&&m.path&&workspace&&
       ['contains','sha256'].includes(t.args?.check)&&state.latestFiles?.[key(workspace,m.path)]?.stale){
       put(m.path,m.sha256);
@@ -259,6 +330,12 @@ export function recordWork(state,t,id,good){
     if(good)bindChecks(state,t,workspace);
   }
   updateTestProofs(state,t,workspace,good,edited);
+  if(edited)delete state.runtimeProof;
+  if(state.contract?.runtime&&good&&t.name==='run_powershell'&&m.exitCode===0&&
+     !m.noEvidence&&!m.timedOut&&!m.aborted&&workspace&&canonical(workspace)===canonical(state.workspace)&&
+     /(?:^|[\n;|])\s*(?:&\s*)?(?:start-process\b|(?:node|py|python3?|deno|bun|java|dotnet|go|ruby|php|tsx|pwsh|powershell|cmd)\s+(?!--?(?:version|help|check)\b)|(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:dev|start|serve)\b|["']?(?:\.{0,2}[\\/]|[a-z]:[\\/])[^;\n]+\.(?:exe|ps1|cmd|bat)\b)/i.test(t.args?.command||'')){
+    state.runtimeProof={id};
+  }
   if(t.name==='run_tests'||t.name==='assert_state'||(['project_inspect','code_inspect'].includes(t.name)&&['diagnostics','architecture'].includes(t.args?.operation))){
     const group=t.args?.operation||t.name;
     const target=m.tests||t.args?.configs||[t.args?.config,t.args?.path].filter(Boolean);
@@ -269,13 +346,38 @@ export function recordWork(state,t,id,good){
   }
 }
 
+function currentFieldChecks(state){
+  return (state.checkedFields||[]).filter(x=>{
+    const f=state.latestFiles?.[x.key];
+    return state.contract?.savedData&&state.contract.signature===x.signature&&x.sha256&&
+      !state.unresolved?.['goal:'+x.path]&&(f?!f.stale&&f.expected===x.sha256&&x.write===f.id:state.observedVersions?.[x.key]===x.sha256);
+  }).map(({path,sha256,write})=>({path,sha256,write}));
+}
+
+// A model-facing receipt for deterministic checks already run by the server.
+// It never edits the plan, accepts an investigation or clears a pending check.
+export function savedFieldReceipt(state){
+  if(!state.contract?.savedData||!state.checkedFields?.length||Object.keys(state.unresolved||{}).length)return;
+  const checked=currentFieldChecks(state);
+  if(!checked.length||checked.length!==state.contract.structured.length||
+    !state.contract.structured.every(g=>checked.some(x=>x.path===g.path)))return;
+  return {id:callKey('checked-fields',[state.contract.signature,checked]),
+    text:'[Server disk check] Requested field values and preservation constraints match on '+JSON.stringify(checked.map(f=>f.path))+
+      '. Reuse these results. Finish any outstanding usage trace, verification and plan steps. No runtime or test execution is implied.'};
+}
+
 export function workSummary(state){
   const files=Object.values(state.latestFiles||{}).filter(f=>!f.unchanged);
+  const checked=currentFieldChecks(state);
+  const retired=probeSummary(state);
   const byStep={};
   for(const {step} of files)if(step)byStep[step]=(byStep[step]||0)+1;
   return {changedFiles:files.length,byStep,
+    ...(checked.length?{savedFieldChecks:checked}:{}),
+    ...(retired.length?{retiredHypotheses:retired}:{}),
     unchanged:Object.values(state.latestFiles||{}).filter(f=>f.unchanged).slice(0,16).map(f=>f.path),
-    changed:files.sort((a,b)=>b.id-a.id).slice(0,16).map(({id,path,check})=>({id,path,check})),
+    changed:files.sort((a,b)=>b.id-a.id).slice(0,16).map(({id,path,check,stale,lineProof})=>({id,path,check,
+      ...(!stale&&lineProof?{unchangedLines:{prefix:lineProof.prefix,suffix:lineProof.suffix,total:lineProof.lines}}:{})})),
     drift:files.filter(f=>f.stale).slice(0,12).map(f=>f.path),
     latestChecks:Object.values(state.latestChecks||{}).sort((a,b)=>b.id-a.id).slice(0,12),
     openChecks:Object.values(state.unresolved||{}).slice(0,20)};

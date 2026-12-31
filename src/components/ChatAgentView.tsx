@@ -148,7 +148,7 @@ import type {
 import { BUILTIN_PROMPT_PRESETS, estimateTokens, frontierPromptForRequest, resolvePresetText } from '../data/promptPresets';
 import { ULTRA_TEMPERATURE } from '../../server/ultraPrompt.js';
 import { citationUrl, DiffBlock, MarkdownRenderer } from './MarkdownRenderer';
-import { ContextUsageRing, fmtTokens, type ContextRingLive } from './ContextUsageRing';
+import { ContextUsageRing, ReviewContextButton, fmtTokens, type ContextRingLive } from './ContextUsageRing';
 import { cancelOpenPlanSteps, planHasUnfinished, planIsFinished } from './TaskPlanDock';
 import {
   BackgroundTasksButton,
@@ -1309,6 +1309,28 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
   const messageModelOf = (m: ChatMessage) => m.model || m.usage?.model || activeSession?.model || modelId;
 
   // Real-time Session Token & Estimated Cost Meter
+  const {reviewContext,reviewMemory} = useMemo(() => {
+    let memory: ChatMessage['reviewMemory'];
+    if (mode !== 'agent') return {reviewContext:null,reviewMemory:memory};
+    const messages = activeSession?.messages || [];
+    for (let i=messages.length-1; i>=0; i--) {
+      const current=messages[i].reviewMemory;
+      if(memory && current && current.key!==memory.key) break;
+      memory ??= current;
+      const tools = messages[i].tools || [];
+      for (let j=tools.length-1; j>=0; j--) {
+        const tool = tools[j];
+        if(tool.name!=='update_plan')continue;
+        const ctx = tool.meta?.reviewContext;
+        const snapshot: ChatMessage['reviewMemory']=tool.meta?.reviewMemory ?? ctx?.memory;
+        if(memory && snapshot && memory.key!==snapshot.key)return {reviewContext:null,reviewMemory:memory};
+        if(snapshot && (!memory || snapshot.sequence>memory.sequence))memory=snapshot;
+        if(ctx && Number.isFinite(ctx.input) && (!memory || ctx.memory?.key===memory.key))
+          return {reviewContext:{...ctx,running:tool.status==='running' && ctx.running},reviewMemory:memory};
+      }
+    }
+    return {reviewContext:null,reviewMemory:memory};
+  }, [activeSession?.messages, mode]);
   const sessionMetrics = useMemo(() => {
     const msgs = activeSession?.messages || [];
     const archived = activeSession?.archive?.usage;
@@ -2118,7 +2140,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           persistentMode: persistentMode && !effectivePlanMode,
           persistentLimits: runLimits,
           planMode: mode === 'agent' && effectivePlanMode,
-          modelCapabilities: { ...modelCaps, availableContextTokens: activeModel?.model_spec?.availableContextTokens },
+          modelCapabilities: { ...modelCaps, availableContextTokens: activeModel?.model_spec?.availableContextTokens, maxCompletionTokens: activeModel?.model_spec?.maxCompletionTokens },
           photoMode: effectivePhotoMode,
           // A session runs in the folder it is bound to
           workspacePath: target.workspacePath || workspacePath,
@@ -2318,6 +2340,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
     let runFailed = false;
     let runAborted = false;
     let runVerified = false;
+    let memorySnapshot: ChatMessage['reviewMemory'];
     let runUnverified = false;
     let runtimeBusy = false;
     // Result of the turn as the server reported it (shared contract C1) and its error (C7)
@@ -2497,7 +2520,7 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
           maxTokens: maxTokens > 0 ? maxTokens : undefined,
           reasoningEffort: reasoningEffort || undefined,
           systemPrompt: promptForRequest(effectivePlanMode) || undefined,
-          modelCapabilities: { ...modelCaps, availableContextTokens: activeModel?.model_spec?.availableContextTokens },
+          modelCapabilities: { ...modelCaps, availableContextTokens: activeModel?.model_spec?.availableContextTokens, maxCompletionTokens: activeModel?.model_spec?.maxCompletionTokens },
           photoMode: effectivePhotoMode,
           currentPlan: mode === 'agent' ? carriedPlan || undefined : undefined,
           veniceParameters: {
@@ -2604,6 +2627,9 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
             updateSessionMessages(sessionId, (msgs) =>
               msgs.map((m) => (m.id === assistantMsgId ? { ...m, tools: [...latestTools] } : m))
             );
+          } else if (event === 'review_memory') {
+            memorySnapshot=data;
+            updateSessionMessages(sessionId,msgs=>msgs.map(m=>m.id===assistantMsgId?{...m,reviewMemory:data}:m));
           } else if (event === 'photos') {
             latestPhotos = data.photos || [];
             latestPhotoStatus = data.status;
@@ -2822,7 +2848,8 @@ export const ChatAgentView: React.FC<ChatAgentViewProps> = ({
       // How the turn ended (shared contract C1): the server's word, else what this page saw
       const finalOutcome: RunOutcome | undefined =
         doneOutcome ?? (runAborted ? 'stopped' : runError ? outcomeForError(runError.code) : undefined);
-      const resultFields: Pick<ChatMessage, 'outcome' | 'verified' | 'model' | 'error' | 'chatWarning' | 'chatReconciled'> = {
+      const resultFields: Pick<ChatMessage, 'outcome' | 'verified' | 'model' | 'error' | 'chatWarning' | 'chatReconciled' | 'reviewMemory'> = {
+        ...(memorySnapshot?{reviewMemory:memorySnapshot}:{}),
         chatWarning, chatReconciled,
         outcome: finalOutcome,
         verified: runVerified || undefined,
@@ -6021,9 +6048,18 @@ UUID: ${s.id}`}
                 busy={cancelling}
               />
             )}
-            {(persistentMode || livePersistent) && !planMode && (
-              <PersistentControl key={activeSession?.id || 'draft'} live={livePersistent} limits={persistentLimits}
-                defaults={persistentDefaults} onSave={saveLimits} disabled={agentRunning} />
+            {mode === 'agent' && (
+              <div className="mb-1.5 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-1">
+                {(persistentMode || livePersistent) && !planMode && (
+                  <div className="min-w-0 [&>div]:!mb-0">
+                    <PersistentControl key={activeSession?.id || 'draft'} live={livePersistent} limits={persistentLimits}
+                      defaults={persistentDefaults} onSave={saveLimits} disabled={agentRunning} />
+                  </div>
+                )}
+                <div className="ml-auto inline-flex shrink-0">
+                  <ReviewContextButton key={activeSession?.id || 'draft'} review={reviewContext} memory={reviewMemory} isDesktop={isDesktop}/>
+                </div>
+              </div>
             )}
             {/* Live task plan, pinned between the last response and the input (agent mode) */}
             {mode === 'agent' && activePlan && activeSession && !(cramped && planDone) && (
@@ -7577,6 +7613,9 @@ const ToolCard: React.FC<{
           <Wrench aria-hidden className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
         )}
         <span className="font-semibold text-slate-200 shrink-0">{TOOL_LABELS[tool.name] || tool.name}</span>
+        {tool.name === 'update_plan' && tool.status === 'running' && tool.meta?.planReviewing &&
+          <span className="text-[11px] text-sky-300">{tool.meta.reviewContext?.phase === 'collect'
+            ? '근거 분할 검수 중' : tool.meta.reviewContext?.phase === 'synthesis' ? '종합 검수 중' : '모델 사전 검수 중'}</span>}
         {wsBadge && (
           <span className="px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 font-mono text-[10px] shrink-0">
             {wsBadge}
@@ -7618,6 +7657,14 @@ const ToolCard: React.FC<{
       {SESSION_TOOL_NAMES.has(tool.name) && <SessionToolSummary tool={tool} />}
       {expanded && (
         <div className="px-3 pb-3 pt-1.5 border-t border-white/[0.06] space-y-2.5">
+          {tool.name === 'update_plan' && typeof tool.meta?.planElapsedMs === 'number' && (
+            <div className="text-xs text-slate-400 tabular-nums">
+              전체 {tool.meta.planElapsedMs.toLocaleString()}ms · {typeof tool.meta.planReviewMs === 'number'
+                ? `모델 사전 검수 ${tool.meta.planReviewMs.toLocaleString()}ms 포함` : '모델 호출 없음'}
+              {tool.meta.reviewContext && <p className="mt-1 break-words">검증 모델 전용 · 입력 {tool.meta.reviewContext.estimated ? '약 ' : ''}
+                {fmtTokens(tool.meta.reviewContext.input)} 토큰 · {tool.meta.reviewContext.requests}회 요청</p>}
+            </div>
+          )}
           {/* What approving does / did, per tool, in full (paths, targets, coordinates, code, content) */}
           {(awaiting || isGatedTool(tool.name, tool.args)) && (
             <ApprovalPreview tool={tool} phase={awaiting && !expired ? 'approval' : 'record'} />

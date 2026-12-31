@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {scopedPath} from './agentChecks.js';
 import {resolveWorkspaceTarget} from './workspace.js';
 import {fileKey} from './workspaceWrites.js';
+import {assertionKey} from './agentResults.js';
 
 const paths={type:'array',items:{type:'string',minLength:1}};
 export const investigationSchema={
@@ -111,11 +112,13 @@ function preflightPlan(history){
 
 // Observations are small, scoped by canonical path. Stored hashes bind both
 // targets and dependencies to the versions on which the diagnosis was based.
-export function createInvestigation({work,roots,root,goal,observed,readCache,persistent,review,signal}){
+export function createInvestigation({work,roots,root,goal,observed,readCache,persistent,review,signal,book}){
   const s=work.investigation ||= {round:0,probes:[],screens:{},pending:{}};
   // Keep raw observations out of the checkpoint. Persistent already journals
   // them. Rehydrate read identities from committed server observations only.
   const files=new Map(),excerpts=new Map(),samples=new WeakMap();
+  // Raw evidence belongs only to the review request, never to the saved plan.
+  const observations=new Map(),receipts=[...(s.checks||[])];
   for(const item of work.evidence||[]){
     if(item.tool!=='read_file'||!item.good)continue;
     const proof=work.assertions?.[item.id];
@@ -178,6 +181,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     if(versions.size)return {reproduced:true,versions,targets:priorInputs?.targets};
   }
   const reset=(why,clear=false,recheckInputs=false)=>{
+    delete s.postChangeProbe;
     const carried=!clear&&!s.decision&&priorInputs?.targets&&!priorInputs.reproduced?priorInputs:undefined;
     priorInputs=recheckInputs?(supportingInputs(s.decision)??carried):undefined;
     if(s.decision)s.previous=s.decision.cause;
@@ -198,8 +202,17 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       // Steering invalidates the diagnosis, not the fact that a command
       // already ran. These receipts cannot satisfy a fresh verification.
       if(s.checks)s.checks=s.checks.map(c=>({...c,beforeSteering:true}));
+      for(const receipt of receipts)receipt.beforeSteering=true;
     }
   };
+  // A known external revision invalidates the diagnosis and search results.
+  // Keep only visible, previously cited supporting reads as candidates. Every
+  // target must be reopened and each candidate must still pass checkSource.
+  function drift(f){
+    reset('조사 후 변경됨 · '+f.path,false,true);
+    priorInputs?.versions.delete(f.key);
+    if(!priorInputs?.versions.size)priorInputs=undefined;
+  }
   // A reviewer requesting one missing fact has not observed a mutation.
   // Keep independent reads/searches and recheck their hashes before any edit.
   const requestEvidence=gap=>{
@@ -230,9 +243,16 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     if(!tracked())return;
     const d=s.decision;
     const rechecked=d?.rechecked?.filter(k=>!current(files.get(k))).length||0;
-    return {phase:phase(),files:validFiles+rechecked,checks:s.probes.length,
+    // The display may advance after independent reconciliation. Never
+    // resurrect the pre-failure write decision or its authorization.
+    const probe=s.postChangeProbe&&work.probes?.[s.postChangeProbe];
+    const verified=probe?.resolvedByRead&&probe.recheck?.hash===probe.resolvedByRead&&
+      probe.recheck.id>probe.at&&!s.report&&!s.blocked&&!Object.keys(s.pending).length&&
+      !Object.keys(work.unresolved||{}).length;
+    const display=verified?'verify':phase();
+    return {phase:display,files:validFiles+rechecked,checks:s.probes.length,
       ...(d?{cause:d.cause,impact:d.impact,verification:d.verification,targets:d.targets.map(t=>t.path),reviewed:d.reviewed}:{}),
-      ...(s.failure&&phase()!=='verify'?{failure:s.reviewGap||s.failure}:{})};
+      ...(s.failure&&display!=='verify'?{failure:s.reviewGap||s.failure}:{})};
   }
   // Report only observed outcomes to the independent reviewer. A refused
   // lookup did not run. Never turn a future check into a prerequisite for
@@ -266,6 +286,10 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       if(m.sha256)check.sha256=m.sha256;
     }
     // Bounded, chronological, with separate slots for actual and skipped checks.
+    // Shell stdout can contain unrelated private data. Keep all structured
+    // outcomes, including failures, without forwarding commands or shell logs.
+    if(!skipped)receipts.push({...check,tests:m.tests,
+      ...(['run_tests','code_inspect','project_inspect'].includes(name)?{output:t.output}:{})});
     const entries=[...(s.checks||[]),check];
     const keep=new Set([true,false].flatMap(skip=>entries.filter(c=>
       (c.outcome==='not_executed')===skip).slice(skip?-3:-6)));
@@ -276,6 +300,9 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     const {name,args:a={},meta:m={}}=t;
     if(m.notExecuted||m.investigationRequired||m.interruptedByUser||m.protectedTarget||t.status==='rejected')return;
     if(!good){
+      // No assertion has been evaluated. A mandatory invalid predicate is
+      // still outstanding in trackChecks, but no prior read was invalidated.
+      if(name==='assert_state'&&m.invalidAssertion&&m.noEvidence&&!m.fileChanged)return;
       if(name==='run_tests'&&typeof m.testPassed!=='boolean'&&m.exitCode==null&&!m.timedOut)return;
       if(t.status==='error'&&!m.invalidTestSelection&&!m.stalledRepeat&&
         (['write_file','edit_file','apply_edits','delete_file','run_tests','code_inspect','run_powershell','bg_start'].includes(name)||
@@ -283,6 +310,10 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
         const failure=name+' 실패 · '+oneLine(m.path||a.path||m.tests?.join(', ')||'원인 및 현재 상태 확인 필요');
         const readOnly=(name==='code_inspect'||name==='project_inspect')&&a.operation==='diagnostics'||name==='assert_state';
         const unchanged=!m.fileChanged&&!m.trackedChanges?.length&&m.hooksPassed!==false;
+        const probeRoot=m.workspace||a.workspace||root;
+        const afterChange=unchanged&&name==='assert_state'&&m.asserted===false&&m.sha256&&m.path&&
+          ['implement','verify'].includes(phase())&&s.decision?.versions[fileKey(path.resolve(probeRoot,m.path))]===m.sha256;
+        delete s.postChangeProbe;
         // A pre-edit diagnostic can be the very defect under investigation.
         // Keep prior observations, never credit the failure as a successful
         // probe. analyze() rechecks every digest and trackChecks keeps the
@@ -305,6 +336,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
           const completedShell=name==='run_powershell'&&Number.isInteger(m.exitCode)&&m.exitCode>0;
           reset(failure,false,unchanged&&!m.timedOut&&!m.aborted&&
             (readOnly||name==='run_tests'||completedShell));
+          if(afterChange)s.postChangeProbe=assertionKey(m.path,a,probeRoot);
         }
       }
       return;
@@ -321,11 +353,15 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       if(!m.revalidated){
         // Keep recent disjoint excerpts of this byte version. A narrow second
         // lookup must not discard the caller or definition from the first.
-        const prior=files.get(key)?.sha256===m.sha256?excerpts.get(key):'';
-        const sample=String(t.output||'').slice(0,2000);
-        excerpts.set(key,prior&&!prior.includes(sample)?(sample+'\n…\n'+prior).slice(0,4800):prior||sample);
+        const previous=observations.get(key);
+        const ranges=previous?.sha===m.sha256?previous.ranges:new Map();
+        const start=m.startLine??a.start_line??1,end=m.endLine??a.end_line;
+        ranges.set(JSON.stringify([start,end]),String(t.output||''));
+        observations.set(key,{sha:m.sha256,ranges});
+        excerpts.set(key,[...ranges.values()].join('\n…\n'));
+        if(!m.paged&&!m.noEvidence)book?.remember({key},m.sha256,start,end);
       }
-      files.set(key,{path:m.path,root:m.workspace||root,round,sha256:m.sha256,start:a.start_line||1,end:a.end_line,
+      files.set(key,{path:m.path,root:m.workspace||root,round,sha256:m.sha256,start:m.startLine??a.start_line??1,end:m.endLine??a.end_line,
         cacheKey:m.startLine!=null?JSON.stringify([key,m.startLine,m.endLine]):undefined});
       if(!s.decision&&sourceFile.test(m.path)&&work.requestedChange)s.active=true;
       if(!s.decision&&s.active&&!s.failure)s.phase='analyze';
@@ -336,7 +372,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       s.probes.push(probe);
       // Search excerpts help a reviewer distinguish a relevant hit from a
       // similarly named file. Keep the sample out of the on-disk checkpoint.
-      samples.set(probe,String(t.output||'').slice(0,700));
+      samples.set(probe,{sample:String(t.output||''),query:a.pattern||a.query||a.name||probe.query});
     }
     if(['browser_open','browser_tabs'].includes(name))delete s.screens.browser;
     if(name==='desktop_focus_window'||name==='desktop_open_app')delete s.screens.desktop;
@@ -346,6 +382,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       delete s.screens[name.split('_')[0]];
     }
     if(m.fileChanged||m.trackedChanges?.length||name==='delete_file'||commandTool(name)&&!diagnostic(a.command)){
+      delete s.postChangeProbe;
       if(commandTool(name)&&!m.fileChanged&&s.decision)s.phase='implement';
       delete s.blocked;
       if(s.decision){
@@ -400,19 +437,26 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       if(seen.has(f.key))continue;
       seen.add(f.key);
       if(await info(location(f.path,f.root))!==d.versions[f.key]){
-        reset('조사 후 변경됨 · '+f.path);
+        drift(f);
         return 'Source or dependency changed: '+f.path+'. Inspect the latest version before closing.';
       }
     }
     return true;
   }
+  // One live, approved preflight per run. Its identity is lost on failure,
+  // steering, mutation, resume or any intervening proposal. Never cache a
+  // network failure, a user permission, or the final independent verdict.
+  let reviewed;
   async function analyze(report,plan){
     s.active=true;
     if(plan?.readyForApproval)return 'Cannot combine investigation with ready_for_approval=true. For server validation, resubmit the investigation without the human approval flag. In Plan Mode or when user approval is required, submit the checklist with ready_for_approval=true without investigation and wait. No reread is needed for this conflict. No approval was granted.';
+    const previous=reviewed&&reviewed.decision===s.decision&&s.phase==='ready'&&!s.failure&&!s.blocked?reviewed:null;
+    reviewed=undefined;
     delete s.decision;
     s.phase=s.failure?'recheck':'analyze';
     if(!plan?.steps?.length)return 'Start a working plan with investigation, diagnosis, implementation and verification first.';
-    const {cause,impact,verification}=Object.fromEntries(['cause','impact','verification'].map(k=>[k,oneLine(report?.[k])]));
+    const {cause,impact,verification}=Object.fromEntries(['cause','impact','verification'].map(k=>
+      [k,typeof report?.[k]==='string'?report[k].trim():'']));
     if([cause,impact,verification].some(v=>!v||/^(?:todo|tbd|n\/a|미정|확인 예정|unknown)$/i.test(v))||
         new Set([cause,impact,verification]).size!==3)return 'Provide distinct, concrete public findings for cause, impact and verification.';
     if(s.previous===cause&&s.failure)return 'Reassess the failed assumption. Record what the fresh evidence changes.';
@@ -522,25 +566,40 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
         planValidation?.fromStart,planValidation?.first,planValidation?.acceptedChecklist])).digest('hex');
       if(s.reviewProposal===proposal)
         return 'Review needs more evidence: '+(s.reviewGap||s.failure)+'. Inspect the missing fact or correct the unsupported claim first.';
-      const evidence=sources.map(f=>files.get(f.key));
-      const gap=await review({goal:text,targets:targets.map(f=>f.path),findings,planValidation,
+      // Apply the version checks above before consulting any historical range.
+      // Never count a recovered excerpt as a read by the working model.
+      const evidence=[];
+      for(const f of sources){
+        const e=files.get(f.key);
+        const previous=await book?.recover(f,e.sha256).catch(()=>{signal?.throwIfAborted()});
+        evidence.push({path:e.path,start:e.start,end:e.end,sha256:e.sha256,
+          ...(rechecked.has(f.key)?{unchangedOnDisk:true}:{}),
+          excerpt:excerpts.get(f.key),...(previous?{previousRanges:previous}:{})});
+      }
+      const payload={goal:text,targets:targets.map(f=>f.path),findings,planValidation,
         targetState:targets.map(f=>({path:f.path,
           kind:versions[f.key]===null?'absent':versions[f.key]==='directory'?'directory':'file'})),
-        sources:evidence.map((e,i)=>({path:e.path,start:e.start,end:e.end,
-          ...(rechecked.has(sources[i].key)?{unchangedOnDisk:true}:{}),
-          excerpt:excerpts.get(sources[i].key)?.slice(0,Math.max(0,Math.floor(12000/evidence.length)))})),
-        searches:inspected.slice(-12).map(p=>({name:p.name,path:p.path,operation:p.operation,query:p.query,
-          count:p.count,partial:p.partial,sample:samples.get(p)})),
+        sources:evidence,
+        searches:inspected.map(p=>({name:p.name,path:p.path,operation:p.operation,query:p.query,
+          count:p.count,partial:p.partial,...samples.get(p)})),
+        observations:receipts.filter(c=>c.round<s.round),
         checks:(s.checks||[]).filter(c=>c.round<s.round),
         // Older saved jobs may have stored a prior review quote in failure.
-        failure:/^조사 (?:보완 필요|보고서 보완 필요)/.test(s.failure||'')?undefined:s.failure});
+        failure:/^조사 (?:보완 필요|보고서 보완 필요)/.test(s.failure||'')?undefined:s.failure};
+      // checkSource() and info() have already re-hashed all files. Preserve
+      // every evidence field, including ranges, tests, findings and searches.
+      const fingerprint=createHash('sha256').update(JSON.stringify([versions,work.contract,payload])).digest('hex');
+      const reuse=previous?.fingerprint===fingerprint;
+      const gap=reuse?null:await review(payload);
       if(gap){
         s.reviewProposal=proposal;
         return requestEvidence(gap);
       }
       decision.reviewed=true;
+      reviewed={fingerprint,decision,reuse};
     }
     s.decision=decision;
+    delete s.postChangeProbe;
     delete s.reviewGap;
     priorInputs=undefined;
     delete s.reviewProposal;
@@ -594,8 +653,8 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
         checked.add(f.key);
         const expected=s.decision.versions[f.key];
         if(await info(location(f.path,f.root))!==expected){
-          reset('조사 후 변경됨 · '+f.path);
-          return 'Source or dependency changed: '+f.path+'. '+instructions;
+          drift(f);
+          return 'Source or dependency changed: '+f.path+'. Read changed inputs and all edit targets, trace any new effects and resubmit the investigation.';
         }
       }
     }
@@ -639,6 +698,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     },
     get reproduced(){return !!priorInputs?.reproduced},
     get recheckedSources(){return s.decision?.rechecked?.length||0},
+    get reusedReview(){return !!(reviewed?.reuse&&s.decision===reviewed.decision)},
     get needPlan(){return technical.test(text)||/\.[cm]?[jt]sx?\b/i.test(text)},
     get instructions(){return instructions},
     get recheck(){return s.failure&&(s.after===s.round||s.reviewAfter===s.round)&&s.active},

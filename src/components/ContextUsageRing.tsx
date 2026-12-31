@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ChevronRight, Copy, Info, Loader2, Minimize2, RefreshCw, X } from 'lucide-react';
-import type { ContextBreakdown, ContextBreakdownItem } from '../types';
+import { AlertTriangle, ChevronRight, Copy, Info, Loader2, Minimize2, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import type { ContextBreakdown, ContextBreakdownItem, ReviewMemorySummary } from '../types';
 // 글래스 UI 판: 링 = 유리 버튼, 자세히 = 데스크톱은 버튼이 펼쳐지는 GlassPopover, 폰은 떠오르는 GlassDialog
 import { GlassButton } from './liquid-glass/glass-button';
 import {
@@ -40,6 +40,13 @@ export interface ContextRingLive {
   firstStep: number;
   lastStep: number;
   steps: number;
+}
+
+interface ReviewContext {
+  memory?: ReviewMemorySummary & {required?: boolean; facts?: boolean};
+  model: string; phase: 'direct' | 'collect' | 'synthesis'; running: boolean;
+  limit: number; input: number; peak: number; total: number; requests: number;
+  windows: number; recovered: number; sources: number; estimated: boolean;
 }
 
 interface Props {
@@ -143,6 +150,106 @@ interface Segment {
   color: string;
   items: ContextBreakdownItem[];
   measured?: boolean;
+}
+
+type ReviewDetailsProps = {review: ReviewContext | null; memory?: ReviewMemorySummary};
+const memoryLinks: Record<ReviewMemorySummary['link'],string> = {
+  new:'새 작업', related:'관련 작업 연결', return:'이전 작업 복귀', continue:'직전 작업 계속',
+  plan:'계획 연결', restored:'실행 복원', ambiguous:'연결 불명확 · 별도 보관',
+};
+
+function ReviewContextDetails({review,memory}: ReviewDetailsProps) {
+  const used=review?.memory;
+  return (
+    <section aria-label="검증 모델 전용" className="min-w-0 rounded-xl border border-teal-300/15 bg-teal-300/[.045] p-3 text-xs text-slate-300 space-y-2 tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span className="text-teal-200 font-semibold">검증 모델 전용</span>
+        <span className="text-[11px] text-slate-400">{review?.running ? '검수 중' : review ? '최근 측정값' : '사전 검수 대기'}</span>
+      </div>
+      {review ? <>
+        <div className="break-all text-[11px] text-slate-400">{review.model}</div>
+        <div className="flex flex-wrap justify-between gap-1">
+          <span>{review.phase === 'collect' ? '근거 분할' : review.phase === 'synthesis' ? '종합 판정' : '원문 검수'} · {review.estimated ? '입력 추정' : '입력'}</span>
+          <span>{review.input.toLocaleString()} / {review.limit > 0 ? review.limit.toLocaleString() : '한도 미제공'} 토큰</span>
+        </div>
+        {review.limit > 0 && <div className="h-1.5 overflow-hidden rounded-full bg-white/10">
+          <div className="h-full rounded-full bg-teal-300 motion-safe:transition-all" style={{width: Math.min(100,100 * review.input / review.limit)+'%'}} />
+        </div>}
+        <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px]">
+          <span>소스 {review.sources}개</span><span>이전 범위 복원 {review.recovered}개</span>
+          <span>요청 {review.requests}회</span>
+          {review.windows > 0 && <span>분할 검수 {review.windows}건</span>}
+        </div>
+        {review.requests > 1 && <div className="text-[11px] text-slate-400">최대 입력 {fmtTokens(review.peak)} · 누적 입력 {fmtTokens(review.total)} 토큰</div>}
+      </> : <p className="text-slate-400 leading-relaxed">이 작업에서 Update Plan이 검증 모델을 호출하면 입력 토큰과 조사 근거가 표시됩니다.</p>}
+      {memory && <div className="space-y-2 border-t border-teal-200/10 pt-3 leading-relaxed">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span className="font-semibold text-teal-200">작업별 장기 메모리</span>
+          <span className="text-[11px] text-slate-300">{memoryLinks[memory.link]}</span>
+        </div>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+          {([['요청·정정',memory.instructions],['질문 응답',memory.preferences],['참조 파일',memory.files],
+            ['테스트 기록',memory.tests],['미해결 검수',memory.open],['해결 기록',memory.addressed],
+            ['무효화된 검수',memory.invalidated]] as const).map(([title,count])=>
+            <div key={title} className="flex flex-wrap justify-between gap-x-1">
+              <dt className="text-slate-400">{title}</dt>
+              <dd className={title==='미해결 검수' && count>0 ? 'text-amber-200' : ''}>{count}</dd>
+            </div>)}
+        </dl>
+        {used && used.required!==undefined && <p className="break-words text-[11px] text-teal-100">
+          최근 사전 검수 입력 · {[used.required && '필수 이력',used.facts && '참고 기록'].filter(Boolean).join(' · ') || '추가 이력 없음'}
+        </p>}
+        <p className="text-[11px] text-slate-400">보관 중인 기록 수입니다. 과거 검수 결과는 현재 작업의 통과 근거로 쓰지 않습니다.</p>
+        {memory.storage==='retry' && <p role="status" className="text-[11px] text-amber-200">저장 오류로 일부 기록이 다음 작업에 이어지지 않을 수 있습니다.</p>}
+      </div>}
+    </section>
+  );
+}
+
+/** The review meter is visible even before the first preflight or with a collapsed plan. */
+export function ReviewContextButton({review,memory,isDesktop}: ReviewDetailsProps & {isDesktop: boolean}) {
+  const [open,setOpen]=useState(false);
+  const pct=review && review.limit>0 ? Math.min(100,100*review.input/review.limit) : null;
+  const value=review ? (review.estimated?'≈':'')+(review.limit>0 ? pctOf(review.input,review.limit) : fmtTokens(review.input)+' 토큰') : '대기';
+  const label='검증 컨텍스트';
+  const face=<>
+    {review?.running ? <Loader2 aria-hidden className="size-3.5 motion-safe:animate-spin" /> : <ShieldCheck aria-hidden className="size-3.5" />}
+    <span>{label}</span>
+    {pct!==null && <span aria-hidden className="hidden sm:block w-12 h-1 rounded-full bg-teal-100/15 overflow-hidden">
+      <span className="block h-full bg-teal-300 rounded-full motion-safe:transition-all" style={{width:pct+'%'}} />
+    </span>}
+    <span className="text-[11px] tabular-nums text-teal-100">{value}</span>
+    <ChevronRight aria-hidden className="size-3 opacity-70" />
+  </>;
+  const style='!h-8 !px-2.5 !gap-1.5 !text-[11.5px] !font-medium !text-teal-200 !bg-teal-400/10 !border-teal-300/20 hover:!bg-teal-400/20 [&_svg]:!size-3.5';
+  const details=<div className="max-h-[65dvh] overflow-y-auto overscroll-contain">
+    <ReviewContextDetails review={review} memory={memory}/>
+    <p className="mt-2 px-1 text-[11px] leading-relaxed text-slate-400">Update Plan 사전 검수의 입력 사용량입니다. 작업 모델의 대화 컨텍스트와 별도로 계산합니다.</p>
+  </div>;
+  return isDesktop ? (
+    <GlassPopover open={open} onOpenChange={setOpen}>
+      <GlassPopoverTrigger aria-label={label} className={style}>{face}</GlassPopoverTrigger>
+      <GlassPopoverContent side="top" align="end" over="edge" aria-label={label} className="!w-[376px] !p-3">
+        <div className="flex items-center justify-between">
+          <GlassPopoverTitle>{label}</GlassPopoverTitle>
+          <GlassPopoverClose aria-label="검증 컨텍스트 닫기" className="!size-8 !px-0"><X className="size-4"/></GlassPopoverClose>
+        </div>
+        {details}
+      </GlassPopoverContent>
+    </GlassPopover>
+  ) : <>
+    <button type="button" aria-label={label} aria-haspopup="dialog" aria-expanded={open} onClick={()=>setOpen(true)}
+      className={'inline-flex cursor-pointer items-center justify-center rounded-full border whitespace-nowrap '+style}>{face}</button>
+    <GlassDialog open={open} onOpenChange={setOpen}>
+      <GlassDialogContent aria-label={label} className="!w-[min(26rem,calc(100%-1rem))] !gap-2 !p-3">
+        <div className="flex items-center justify-between">
+          <GlassDialogTitle>{label}</GlassDialogTitle>
+          <GlassDialogClose aria-label="검증 컨텍스트 닫기" className="!size-8 !px-0"><X className="size-4"/></GlassDialogClose>
+        </div>
+        {details}
+      </GlassDialogContent>
+    </GlassDialog>
+  </>;
 }
 
 export const ContextUsageRing: React.FC<Props> = (props) => {

@@ -34,6 +34,8 @@ import { ConnectionReport } from './settings/ConnectionReport';
 import { ModelField, type ModelChoice } from './settings/ModelField';
 import {
   changedKeys,
+  DEFAULT_PLAN_CHECK_TOKENS,
+  planCheckTokens,
   formOf,
   keepDraft,
   keptDraft,
@@ -254,6 +256,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, textModels
   const agentModels = useMemo(() => textModels.filter((m) => m.model_spec?.capabilities?.supportsFunctionCalling), [textModels]);
   const lite = glassPrefs.lite();
   const compactAt = storedOf('autoCompactTokens', form.autoCompactTokens) as number | null;
+  const checkTokens = planCheckTokens(form.planCheckTokens);
   const usd = storedOf('dailyBudgetUsd', form.dailyBudgetUsd) as number;
   const stepsMean = (key: 'agentStepLimit' | 'persistentStepLimit') => {
     const n = storedOf(key, form[key]) as number;
@@ -395,6 +398,23 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ settings, textModels
     toggle('askUserAutonomous',{tab:'agent',group:'사용자 질문',name:'완전 자율 판단',hint:'질문 폼을 띄우지 않고 바로 추천안을 적용해요. 승인 권한은 바뀌지 않아요.'}),
     number('agentStepLimit', { tab: 'agent', group: '실행 한도', name: '에이전트 단계 한도', words: 'step limit 횟수 요청 512', hint: '한 번 실행에서 모델에 요청하는 횟수예요. 닿으면 진행 상황을 요약하고 멈춰요. 0은 무제한이에요.' }, { unit: '번', max: 999, means: stepsMean('agentStepLimit') }),
     number('persistentStepLimit', { tab: 'agent', group: '실행 한도', name: 'Persistent 단계 한도', words: 'step limit 퍼시스턴트 횟수 장기', hint: 'Persistent 실행 한 번의 요청 횟수예요. 닿으면 진행 상황을 요약하고 멈춰요. 0은 무제한이에요.' }, { unit: '번', max: 9999, means: stepsMean('persistentStepLimit') }),
+    {
+      tab: 'agent', group: '실행 한도', name: '플랜 검증 토큰 한도', label: '플랜 검증 토큰 한도',
+      id: 'set-planCheckTokens', keys: ['planCheckTokens'], words: 'Update Plan update_plan 사전 검수 추론 진단 Persistent 무제한 50K',
+      hint: '일반·Persistent의 Update Plan 사전 검수와 Persistent 복구 진단에 적용해요. 한 번에 추론과 답변을 합쳐 1,500~50,000토큰까지 쓸 수 있어요. 0은 모델 자체 한도만 적용해요. 본 작업과 최종 검수는 그대로예요.',
+      control: (
+        <div className="flex flex-col items-end gap-2">
+          <NumberField id="set-planCheckTokens" unit="토큰" max={50000} placeholder={String(DEFAULT_PLAN_CHECK_TOKENS)}
+            value={form.planCheckTokens} onChange={v => edit('planCheckTokens', v)}
+            means={checkTokens === null ? '0 또는 1,500~50,000' : checkTokens === 0 ? '무제한' :
+              checkTokens === DEFAULT_PLAN_CHECK_TOKENS ? '기본값 · 6,144' : `회당 최대 ${checkTokens.toLocaleString()}`} />
+          <div className="flex gap-2">
+            <GlassButton size="sm" onClick={() => edit('planCheckTokens', String(DEFAULT_PLAN_CHECK_TOKENS))}>기본값</GlassButton>
+            <GlassButton size="sm" onClick={() => edit('planCheckTokens', '0')}>무제한</GlassButton>
+          </div>
+        </div>
+      ),
+    },
     toggle('autoInjectMemory', { tab: 'agent', group: '스스로 하는 일', name: '메모리와 프로젝트 지침 자동으로 읽기', words: 'agents.md claude.md skills.md 영구 메모리 주입 memory', hint: '저장된 메모리와 AGENTS.md, CLAUDE.md, SKILLS.md를 대화에 넣어요.' }),
     toggle('hooksEnabled', { tab: 'agent', group: '스스로 하는 일', name: '고친 뒤 자동 검사', words: 'hooks 훅 검증 커밋', hint: '파일을 고치거나 커밋할 때 정해 둔 검사(Hooks)를 돌려요.' }),
     toggle('desktopControlEnabled', { tab: 'agent', group: '스스로 하는 일', name: 'Windows 화면 직접 조작', words: 'computer use desktop 디스플레이 마우스 키보드 제어', hint: '에이전트가 이 PC의 화면을 보고 마우스와 키보드를 쓸 수 있어요 (Computer Use).' }),

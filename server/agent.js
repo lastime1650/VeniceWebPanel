@@ -7,12 +7,14 @@ import {relationNote} from './memoryRelations.js';
 import {summarizeRun,SESSION_MODEL} from './compactBrief.js';
 import {rememberTurn,recallTurn,asGroup,collapseTurns,wrapTurnContext,steadyArchive} from './turnWire.js';
 import {fitHistory,digestMessages,countText,archiveMessage,deliveredSources,partialDecisions,historySource,liveInput,foldLiveInputs,inputBudget,searchTopic,messageCost} from './conversationContext.js';
-import {checkEvidence, invalidateReportedTests, recordWork, verifyFileGoals, verifyVersions, verifyWork} from './agentWorkRecord.js';
+import {checkEvidence, invalidateReportedTests, recordWork, verifyFileGoals, verifyVersions, verifyWork, reconcileProbes, savedFieldReceipt} from './agentWorkRecord.js';
+import {buildRequirements,requirementView,verificationPolicy,observeContractRead,planWaitKind,proposeChecks,unavailableCheck} from './taskRequirements.js';
+import {advanceRecovery,checkAdvice,recoveryKey,probeSummary} from './checkRecovery.js';
 import {askUserTool,createQuestionFlow,questionInstructions} from './questions.js';
 import {projectTools,inspectProject,testSelection,runTests} from './projectTools.js';
 import {batchTool, applyBatch, previewBatch} from './agentEdits.js';
 import {withWorkspaceWrite,fileKey,checkReadVersion,observedVersion} from './workspaceWrites.js';
-import {validateArgs, coerceArgs, parseToolArguments, resultFailed, outputPages, outputTool, trackChecks, editRequest, explicitFileGoals,
+import {validateArgs, coerceArgs, parseToolArguments, resultFailed, outputPages, outputTool, trackChecks, editRequest, explicitFileGoals, createObservationIndex,
   actionRequest, bareEditRequest, taskScope, completionClaim, createToolTextFilter, extractToolCalls} from './agentResults.js';
 import crypto from 'node:crypto';
 import path from 'node:path';
@@ -108,6 +110,7 @@ import { recordUsageEvent } from './analytics.js';
 import * as analyticsModule from './analytics.js';
 import * as hooksModule from './hooks.js';
 import { linkedUsage, mapWithinBudget } from './agentMetrics.js';
+import {rangeBook} from './planEvidence.js';
 import { recentUpdates, watchProgress, whileBusy } from './agentSteering.js';
 import { runDeepResearch } from './research.js';
 import { dispatchExternalNotification } from './notifier.js';
@@ -134,15 +137,21 @@ import {
 } from './agentContinuation.js';
 import {changePaths,createInvestigation,investigateFirst,investigationSchema} from './agentInvestigation.js';
 import { openJob } from './persistentStore.js';
-import { createPlanWatch, needsInitialPlan, provisionalPlan, workCall, planInspection, reconcileActiveSteps, reportsFailure, validationApproval, misstatesToolApproval } from './agentPlan.js';
+import { createPlanWatch, needsInitialPlan, provisionalPlan, workCall, planInspection, reconcileActiveSteps, reportsFailure, validationApproval, misstatesToolApproval, normalizePlanRows } from './agentPlan.js';
 import { recallTool, recallEvidence } from './persistentEvidence.js';
 import {
-  countUsage, meter, limitsFor, continuity, diagnosis, evaluate, reviewInvestigation, recordResult, rememberStrategy,
+  countUsage, meter, limitsFor, continuity, diagnosis, evaluate, reviewInvestigation, planCheckLimit, recordResult, rememberStrategy,
   revisePlan, waitTool, waitForCondition, uncertainAction, transient, recoverEvidence, reviewStrategy,
 } from './persistent.js';
 
 // Tools a session has loaded (adaptive loading), and models that refuse the optional cache hint
 const sessionTools = new Map();
+
+function planTiming({start,reviewMs,reviewContext}) {
+  return {planElapsedMs: Math.round(performance.now() - start),
+    ...(reviewContext ? {reviewContext:{...reviewContext,running:false}} : {}),
+    ...(reviewMs != null ? {planReviewMs: reviewMs} : {})};
+}
 const noCacheKey = new Set();
 
 // Active abort controllers keyed by runId
@@ -1286,11 +1295,14 @@ export const AGENT_TOOLS = [
       description:
         'Update the live checklist. Start with all ordered steps. Use advance after each verified milestone, ' +
         'summary alone for progress, append_steps for discoveries or steps for a complete revision. ' +
-        'Keep one in_progress. After registering steps, submit investigation separately. A rejected report does not erase accepted steps. Only request approval in Plan Mode or when explicitly required by the user.',
+        'Keep one in_progress. After registering steps, submit investigation separately. A rejected report does not erase accepted steps. Only request approval in Plan Mode or when explicitly required by the user. '+
+        'Batch independent reads. Cite current evidence. Verify exact observed text instead of guessing literals. Use code_inspect for standalone JSON. '+verificationPolicy,
       parameters: {
         type: 'object',
         properties: {
           investigation: investigationSchema,
+          deliverables:{type:'array',description:'Optional requested targets and acceptance conditions for this revision. No extra tool call needed.',
+            items:{type:'object',properties:{target:{type:'string'},condition:{type:'string'}},required:['target','condition']}},
           title: { type: 'string', description: 'Short plan title (only with steps).' },
           summary: { type: 'string', description: '1-2 sentence scope & risk overview.' },
           ready_for_approval: { type: 'boolean', description: 'Only for Plan Mode or explicitly requested plan approval. Leave unset for routine execution.' },
@@ -1306,7 +1318,7 @@ export const AGENT_TOOLS = [
           },
           steps: {
             type: 'array',
-            description: 'The whole plan, in order. Replaces the previous list.',
+            description: 'All milestones in order, e.g. [{"title":"Inspect inputs","status":"in_progress"},{"title":"Verify result"}]. Use task-specific titles.',
             items: {
               type: 'object',
               properties: {
@@ -1506,6 +1518,11 @@ const OBSERVING_TOOLS = new Set([
   'tool_evaluate', 'tool_test', 'deep_research', 'browser_tabs', 'browser_wait', 'bg_list', 'bg_logs',
 ]);
 function selectionFailure(name,error) {
+  if(name==='project_inspect'&&error.missingProjectConfig)return {missingProjectConfig:true,noEvidence:true};
+  if(name==='assert_state'&&error.invalidAssertion)return {invalidAssertion:true,noEvidence:true};
+  if(name==='project_inspect'&&/^Use (?:roots for dependency, architecture or test discovery|configs only for multi-project diagnostics)/.test(error.message))
+    return {invalidProjectSelection:true,noEvidence:true};
+  if(name==='project_inspect'&&/No source files in this project\./.test(error.message))return {unsupportedProject:true,noEvidence:true};
   return name==='run_tests' && error.code==='INVALID_TEST_SELECTION'
     ? {invalidTestSelection:true,noEvidence:true} : undefined;
 }
@@ -1667,11 +1684,16 @@ function normalizePlanSteps(rawSteps, { autoStart = true } = {}) {
 // plan. Never acknowledge only the clear and silently discard the new rows.
 // The regular new-turn, evidence and merge rules still govern the replacement.
 function planRequest(args) {
+  args=normalizePlanRows(args);
   return args.clear && Array.isArray(args.steps) && args.steps.length ? {...args,clear:false} : args;
 }
 
 export function applyPlanUpdate(prevPlan, args = {}, {newTurn=false, revision=false} = {}) {
   args=planRequest(args);
+  for(const key of ['steps','append_steps']){
+    if(args[key]!==undefined&&(!Array.isArray(args[key])||args[key].some(s=>typeof s?.title!=='string'||!s.title.trim())))
+      return {error:'Each '+key+' row needs a nonempty title. Keep one object per milestone.'};
+  }
   const now = new Date().toISOString();
   if (args.append_steps?.length) {
     if(!prevPlan || prevPlan.provisionalFrom===0 || args.steps?.length || args.clear || args.advance)
@@ -2693,10 +2715,15 @@ function createThinkSplitter(onContent, onReasoning) {
 // list, null for an unset field). coerceArgs (agentResults.js) turns those obvious forms into
 // the declared type for every tool before the strict validator runs. Browser tools keep
 // rounding fractional coordinates.
+const normalizedPlans=new WeakSet();
 const coerceToolArgs = (toolName, schema, args) => {
   coerceArgs(schema, args, { round: String(toolName).startsWith('browser_') });
-  if (toolName==='update_plan' && Array.isArray(args?.steps)) {
-    for (const step of args.steps) if (step?.status==='completed') step.status='done';
+  if(toolName==='update_plan'){
+    const normalized=normalizePlanRows(args);
+    if(normalized!==args){
+      Object.assign(args,normalized);
+      normalizedPlans.add(args);
+    }
   }
   return args;
 };
@@ -4038,8 +4065,22 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
     }
     // ---------- Plan Checklist & Deep Research ----------
     case 'update_plan': {
+      const normalized=normalizedPlans.has(args);
       args=planRequest(args);
+      if(['steps','append_steps'].some(key=>Array.isArray(args[key])&&args[key].some(row=>typeof row?.title!=='string'||!row.title.trim())))
+        return {output:'update_plan rejected: each milestone needs a title. Correct only the malformed rows.',meta:{planRejected:true,planIssue:'format',noEvidence:true}};
       const planState = runtimeCtx.planState || { plan: null, touched: false, updates: 0 };
+      const wait=planWaitKind(args,planState.goal,planState.contract&&{
+        planMode:planState.planMode,permissionMode:runtimeCtx.permissionMode,pendingApproval:planState.plan?.readyForApproval});
+      // Do not consume an advance or an approval while resolving a technical
+      // conflict. Keep the live checklist available for the next observation.
+      if(wait==='evidence'&&!args.investigation){
+        planState.technicalGap=true;
+        const focus=runtimeCtx.checkState&&checkAdvice(runtimeCtx.checkState);
+        const scope=planState.contract?.savedData?requirementView(planState.contract).resultScope:'';
+        return {output:'update_plan rejected: no human approval is pending for this check. Keep the checklist. Omit ready_for_approval and verify the outstanding fact. Approval cannot enable a missing tool. Keep required checks open when blocked. Describe any unperformed optional check accurately. '+scope+' '+(focus||''),
+          meta:{planRejected:true,planIssue:'verify',planApprovalConflict:true,technicalWait:true,noEvidence:true}};
+      }
       if(planState.revision && !args.steps?.length && !args.append_steps?.length && !args.ready_for_approval)
         return {output:'update_plan rejected: include the new instruction using steps or append_steps. Keep the earlier milestones.',meta:{planRejected:true}};
       if (planState.requireInitial && !args.ready_for_approval &&
@@ -4092,6 +4133,12 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       }
       if(result.plan&&inquiry?.view())result.plan.investigation=inquiry.view();
       if(result.plan&&planState.goal)result.plan.goal=planState.goal.slice(0,12000);
+      if(result.plan&&wait==='decision'){
+        // A real user choice holds this turn without authorizing any action.
+        planState.waitForInput=wait;
+        result.plan.readyForApproval=false;
+      }
+      proposeChecks(planState.contract,args.deliverables);
       planState.plan = result.plan;
       if(args.steps?.length||args.append_steps?.length||args.advance||args.clear)planState.newTurn=false;
       if (args.steps?.length || args.append_steps?.length) {
@@ -4102,15 +4149,20 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       planState.updates = (planState.updates || 0) + 1;
       runtimeCtx.sendEvent?.('plan_update', result.plan ? result.plan : { cleared: true });
       const rechecked=args.investigation&&inquiry?.recheckedSources;
+      const cacheHit=args.investigation&&!retainedInvestigation&&inquiry?.reusedReview;
       const proceed=retainedInvestigation?'Verified scope unchanged. Kept the original investigation. Closing text did not grant new approval.\n':
         args.investigation&&inquiry&&!args.clear&&!args.ready_for_approval&&!planIsFinished(result.plan)
         ? 'Investigation accepted. '+(rechecked?'Rechecked '+rechecked+' unchanged files. ':'')+'Proceed and verify.\n'
         : inquiry?.needsDiagnosis && !args.ready_for_approval && result.plan && !planIsFinished(result.plan)
           ? 'Before changing state, recheck missing facts and submit a fresh investigation.\n':'';
+      const contract=planState.contract;
+      const checklist=contract&&(args.steps?.length||args.investigation||args.deliverables?.length)
+        ? '\nCurrent requirements: '+JSON.stringify(requirementView(contract)):'';
       return {
-        output: `${result.note}\n${proceed}${renderPlanForModel(result.plan)}`,
+        output: `${result.note}\n${proceed}${renderPlanForModel(result.plan)}${checklist}`,
         retained: planProgressReceipt(result.plan,args,proceed),
-        ...(rechecked?{meta:{recheckedSources:rechecked}}:{}),
+        ...(rechecked||normalized||cacheHit?{meta:{...(rechecked?{recheckedSources:rechecked}:{}),
+          ...(cacheHit?{planCacheHit:true}:{}),...(normalized?{planNormalized:true}:{})}}:{}),
       };
     }
     case 'deep_research': {
@@ -4278,6 +4330,13 @@ export async function runChatOrAgentStream({
     actionAsked = checkActions && requests.some(actionRequest);
     fileGoals = requestedChange ? explicitFileGoals(taskText,inputs) : [];
     const scope=taskScope(checkActions?requests:[]);
+    if(checkActions&&toolProfile!=='readonly'){
+      const built=buildRequirements(requests,priorGoal||'',scope,fileGoals,requestedChange,work.contract);
+      fileGoals=built.goals;
+      if(built.contract.editing)requestedChange=actionAsked=true;
+      planState.contract=work.contract=built.contract;
+      planState.planMode=planMode;
+    }
     Object.assign(work,scope,{requestedChange});
     if(!fileGoals.length && inputs.length && scope.protectedFiles.length) {
       const original=explicitFileGoals(taskText);
@@ -4296,12 +4355,15 @@ export async function runChatOrAgentStream({
   }
   refreshRequirements();
   let missingAction=false;
+  let blockedCalls=false;
+  const waitingForUser=()=>Boolean(planState.plan?.readyForApproval||planState.waitForInput);
   let actionProved=!!state?.actionProved;
   const outputs = outputPages();
   const observedFiles=new Map();
   const readCache = new Map(); // Most recently shown version of each file range.
+  const book=mode==='agent'&&!isSubagent&&sessionId?rangeBook(sessionId,primaryWorkspace,signal):null;
   let planFinishNudged = false;
-  let claimNudged = false, approvalCorrected = false;
+  let claimNudged = false, approvalCorrected = false, nudgedAt=-1;
   let totalUsage, createdCheckpoint = null;
   let questions;
   let settled = false, checkpointFailed=false;
@@ -4313,6 +4375,7 @@ export async function runChatOrAgentStream({
   let usedModel = model;
   async function settleRun(outcome) {
     if (settled) return;
+    book?.flush();
     settled = true;
     if (checkpointRecorder) {
       try {
@@ -4426,14 +4489,32 @@ export async function runChatOrAgentStream({
     const priorEffects = resumed && state ? new Set([...Object.keys(state.effectHistory || {}), ...(state.effects || [])]) : null;
     let providerRetries = 0;
     let shrinkNoticed = false;
+    // Plan mutations run serially. Only an actual external check gets a review timer.
+    let activePlanCheck;
+    let lastFieldReceipt;
     const inquiry=checkActions&&useTools&&toolProfile!=='readonly'?createInvestigation({
-      work,roots:activeWorkspaces,root:primaryWorkspace,goal:planState.goal,persistent,observed:observedFiles,readCache,signal,
+      work,roots:activeWorkspaces,root:primaryWorkspace,goal:planState.goal,persistent,observed:observedFiles,readCache,signal,book,
       review:async evidence=>{
+        if(work.contract)evidence.requirements=requirementView(work.contract);
         const daily=await dailyBudget(pendingUsage());
         if(daily?.exceeded||inbox?.pending)return 'New instructions or budget update pending.';
-        const gap=await reviewInvestigation(model,evidence,modelCapabilities,totalUsage,signal);
-        metrics.investigationReviews=(metrics.investigationReviews||0)+1;
-        return gap;
+        const check = activePlanCheck;
+        if (check) sendEvent('tool_progress', {id:check.id, name:'update_plan', meta:{planReviewing:true}});
+        const startedAt = performance.now();
+        try {
+          const gap=await reviewInvestigation(model,evidence,modelCapabilities,totalUsage,signal,{
+            beforeNext:async()=>!inbox?.pending&&!(await dailyBudget(pendingUsage()))?.exceeded&&!(job&&budget().reason),
+            progress:reviewContext=>{
+              if(!check)return;
+              check.reviewContext=reviewContext;
+              sendEvent('tool_progress',{id:check.id,name:'update_plan',meta:{planReviewing:true,reviewContext}});
+            }
+          });
+          metrics.investigationReviews=(metrics.investigationReviews||0)+(check?.reviewContext?.requests||1);
+          return gap;
+        } finally {
+          if (check) check.reviewMs = Math.round(performance.now() - startedAt);
+        }
       },
     }):null;
     const planWatch = autoContinue && !planMode && toolProfile!=='readonly' &&
@@ -4474,6 +4555,7 @@ export async function runChatOrAgentStream({
     totalUsage.context_limit = Number(modelCapabilities.availableContextTokens) || undefined;
     const collectedToolEvents = [];
     const toolSources=new WeakMap();
+    const reuseObservation=createObservationIndex();
     let acceptedPhotos = visual?.ready || [];
     // Usage carried in from an earlier part of this run (Persistent resume) is already logged.
     const usageAtStart = { prompt: Number(totalUsage.prompt_tokens) || 0, completion: Number(totalUsage.completion_tokens) || 0 };
@@ -4491,7 +4573,7 @@ export async function runChatOrAgentStream({
     const stateChanged = () => collectedToolEvents.some(changedState) ||
       (resumed && Object.values(work.latestFiles || {}).some(f=>!f.unchanged));
     const goalConfirmed = () => actionProved && fileGoals.length>0 &&
-      fileGoals.every(g=>g.check==='contains'||g.check==='absent') &&
+      fileGoals.every(g=>g.check==='contains'||g.check==='absent'||g.check==='fields') &&
       !Object.keys(unresolved).some(k=>k.startsWith('goal:'));
     const checkTests=(answer='')=>{
       checkEvidence(work,answer);
@@ -4501,7 +4583,7 @@ export async function runChatOrAgentStream({
       else if(inquiry.needsVerification)unresolved.investigation='변경 후 검증 필요';
       else delete unresolved.investigation;
     };
-    const separateReply = () => carriedPlan && !planState.requireInitial && !planState.touched && !resumeRequested && !resumed &&
+    const separateReply = () => !blockedCalls && carriedPlan && !planState.requireInitial && !planState.touched && !resumeRequested && !resumed &&
       !planMode && !requestedChange && !actionAsked && !stateChanged();
     // A held report is shown after all, prefixed with the checks that are still open.
     let heldShown = false, heldLabels = [];
@@ -4524,6 +4606,7 @@ export async function runChatOrAgentStream({
         loadedTools: catalog.loaded(),
         guard: progress.snapshot(), recovery: pendingRecovery, rejected: lastStepRejected });
       job.save();
+      book?.flush();
     };
     questions=createQuestionFlow({
       state:work, sessionId:sessionId||runId, sessionName:pushSessionLabel(sessionId,orchCtx),
@@ -4665,7 +4748,7 @@ export async function runChatOrAgentStream({
       inquiry?.observe(t,good);
       updateInvestigation();
       if(!job){
-        trackChecks(unresolved,t,primaryWorkspace,work);
+        trackChecks(unresolved,t,primaryWorkspace,work,collectedToolEvents.length);
         if(checkActions){
           // Both modes can request a pre-change review. Keep the real first
           // submission in regular mode too, separate from work observations.
@@ -4677,13 +4760,16 @@ export async function runChatOrAgentStream({
         }
       }
       const observedTarget=t.name==='read_file' && t.meta?.sha256 && t.meta.path &&
-        fileGoals.some(g=>g.check==='contains' && !path.relative(path.resolve(primaryWorkspace,g.path),path.resolve(t.meta.workspace||primaryWorkspace,t.meta.path)));
-      if(good && (observedTarget||t.meta?.fileChanged||t.meta?.asserted===true||t.meta?.fileVerified && fileGoals.length)) {
+        fileGoals.some(g=>(g.check==='contains'||g.check==='fields') && !path.relative(path.resolve(primaryWorkspace,g.path),path.resolve(t.meta.workspace||primaryWorkspace,t.meta.path)));
+      const confirmedTarget=t.meta?.asserted===true&&(!requestedChange||fileGoals.some(g=>
+        t.meta.path&&!path.relative(path.resolve(primaryWorkspace,g.path),path.resolve(t.meta.workspace||primaryWorkspace,t.meta.path))));
+      if(good && (observedTarget||t.meta?.fileChanged||confirmedTarget||t.meta?.fileVerified && fileGoals.length)) {
         actionProved=true;
         missingAction=false;
         if(state)state.actionProved=true;
       }
       if(good && (workCall(t.name)||t.name==='ask_user'))planState.workStarted=true;
+      if(good&&planState.technicalGap&&workCall(t.name))delete planState.technicalGap;
       planWatch?.observe(t);
       metrics.toolCalls++;
       if (t.status === 'rejected') metrics.rejected++;
@@ -4851,12 +4937,45 @@ export async function runChatOrAgentStream({
       }
       const boundary = !incoming && step > 0 && step % batchSize === 0;
       const plan = planState.plan;
-      const awaitingUser = lastStepRejected || plan?.readyForApproval;
+      const awaitingUser = lastStepRejected || waitingForUser();
       const closed = planIsFinished(plan);
       const review = persistent && closed && planState.touched && !reviewRequested && !awaitingUser && !planState.revision;
       const summaryOnly = step > 0 && (awaitingUser || (boundary && closed && !persistent && !planState.revision));
       const recovery = !summaryOnly && !review ? pendingRecovery : null;
       pendingRecovery = null;
+      if(!recovery&&!awaitingUser){
+        if(requestedChange&&actionProved)await verifyFileGoals(work,fileGoals,signal);
+        else if(work.probes)await reconcileProbes(work,signal);
+      }
+      checkTests();
+      if(work.investigation?.postChangeProbe)updateInvestigation();
+      if(!persistent&&!recovery&&!awaitingUser&&!incoming&&!review&&actionProved&&
+         !inquiry?.needsDiagnosis&&!inquiry?.needsVerification&&!inquiry?.needsRecheck&&!inquiry?.blocked){
+        const checked=savedFieldReceipt(work);
+        if(checked&&checked.id!==lastFieldReceipt){
+          lastFieldReceipt=checked.id;
+          apiMessages.push({role:'user',content:checked.text});
+        }
+        if(!checked)lastFieldReceipt=undefined;
+      }
+      // A negative probe is not itself a requirement. Share its disposition
+      // once per version, before the agent drafts a claim or a review.
+      if(!recovery&&!awaitingUser&&work.probes&&!incoming){
+        const retired=probeSummary(work);
+        const key=recoveryKey(work);
+        const conflict=Object.keys(unresolved).some(id=>work.probes[id]);
+        const tag=callKey('recovery-hint',[conflict?key:null,retired]);
+        if(tag!==work.lastCheckHint&&(conflict||retired.length)){
+          work.lastCheckHint=tag;
+          const hint=conflict?advanceRecovery(work)?.advice:'';
+          apiMessages.push({role:'user',content:[
+            '[Server observation, no new authorization] No user approval can waive a technical check.',
+            retired.length?'The following optional assumptions were disproved or superseded. Do not cite them as passes or repeat them. Cite only the independent current evidence. '+JSON.stringify(retired):'',
+            hint
+          ].filter(Boolean).join('\n')});
+        }
+        if(!conflict)delete work.checkRecovery;
+      }
       // The last allowed request of a bounded run gets no tools and asks for a
       // progress summary, so the run never ends with an empty answer.
       limitSummary = Number.isFinite(stepLimit) && step > 0 && step >= stepLimit - 1 && !summaryOnly && !recovery && !review;
@@ -4928,8 +5047,8 @@ export async function runChatOrAgentStream({
       };
       if (cacheKey && !noCacheKey.has(model)) body.prompt_cache_key = cacheKey;
       if (typeof temperature === 'number') body.temperature = temperature;
-      // Tool-free recovery diagnostics use the provider's native output allowance.
-      if (!recovery && typeof maxTokens === 'number' && maxTokens > 0) body.max_completion_tokens = maxTokens;
+      const outputLimit = recovery ? planCheckLimit(modelCapabilities, apiMessages) : maxTokens;
+      if (typeof outputLimit === 'number' && outputLimit > 0) body.max_completion_tokens = outputLimit;
       if (reasoningEffort && modelCapabilities.supportsReasoningEffort) {
         body.reasoning_effort = reasoningEffort;
       }
@@ -5018,10 +5137,6 @@ export async function runChatOrAgentStream({
           if(!shrinkNoticed&&!isSubagent){shrinkNoticed=true;notice('\n\n> 도구 결과가 모델 문맥 한도를 넘어 일부를 줄였습니다.\n\n')}
         }
       }
-      if(!recovery&&!awaitingUser&&requestedChange&&actionProved){
-        await verifyFileGoals(work,fileGoals,signal);
-      }
-      checkTests();
       // A narrow factual response is checked before its first visible token.
       // Never buffer action runs or replace independently collected tool evidence.
       const checkMemory=!isSubagent&&!recovery&&!awaitingUser&&!requestedChange&&!summaryOnly&&
@@ -5030,7 +5145,7 @@ export async function runChatOrAgentStream({
           ...apiMessages.flatMap(m=>toolSources.get(m)||[]),
           ...deliveredSources(apiMessages),...savedSources,
         ]);
-      const holdAnswer=questions.active||clarify||(!review&&!recovery&&!awaitingUser&&((requestedChange&&!actionProved)||Object.keys(unresolved).length>0));
+      const holdAnswer=questions.active||clarify||(!review&&!recovery&&!awaitingUser&&(planState.technicalGap||(requestedChange&&!actionProved)||Object.keys(unresolved).length>0));
       lastRequest = { ...body, messages: undefined, venice_parameters: body.venice_parameters && { ...body.venice_parameters, enable_web_search: undefined } };
       if (body.tools) lastRequest.tool_choice = 'auto';
       let stepText = '', rawStepText = '';
@@ -5439,7 +5554,8 @@ export async function runChatOrAgentStream({
       if (recovery) {
         // The diagnostic is never executable. Restore normal tool permissions
         // on the next call, within this run, without a synthetic saved turn.
-        const report = diagnosis(stepText);
+        // A cut JSON diagnosis must never add plan steps or trigger proof collection.
+        const report = diagnosis(['length','max_tokens'].includes(stepFinish) ? '' : stepText);
         rememberStrategy(state, 'alternative', report.summary);
         changePlan(report.steps);
         notice(report.summary + '\n\n');
@@ -5455,6 +5571,27 @@ export async function runChatOrAgentStream({
         apiMessages.push({ role: 'user', content: RECOVERY_ACTION + '\n' + renderPlanForModel(planState.plan) });
         save();
         continue;
+      }
+      // A draft may incorrectly ask the user to approve a failed technical
+      // check, even on the final-review path. Never send it as an approval.
+      if((holdAnswer||review)&&!toolCalls.length&&!awaitingUser&&!questions.active&&
+          !planMode&&!isSubagent&&permissionMode==='full-auto'&&
+          (planWatch?.evidenceGap||inquiry?.blocked||planState.technicalGap||recoveryKey(work)||state?.reviewFailures)&&
+          (misstatesToolApproval(stepText,planState.goal)||
+            (unavailableCheck(stepText)&&/승인(?:을|이|해)?\s*(?:요청|필요|주세요|주시면|대기)|request (?:your )?approval/i.test(stepText)&&
+             planWaitKind({ready_for_approval:true,summary:stepText},planState.goal,{permissionMode})==='evidence'))){
+        if(hasNext&&!approvalCorrected){
+          approvalCorrected=true;
+          reviewRequested=false;
+          lastStepText='';
+          apiMessages.push({role:'user',content:'[Validation status, no new permission] Full Auto is active. No user approval was requested for the evidence check. Correct the stated blocker. Complete the missing inspection and proceed only within the original scope. Respect real restrictions and decisions. If blocked, name the specific missing observation or external constraint. '+(checkAdvice(work,2)||inquiry?.guidance()||'')});
+          continue;
+        }
+        unresolved['required:technical']='검증 미완료 · 승인 대기가 아닙니다. 실패한 검사와 실제 결과를 대조해야 합니다.';
+        if(state)state.metrics.verified=0;
+        finalAnswer=[unresolved['required:technical'],...Object.values(unresolved).filter(x=>x!==unresolved['required:technical']).slice(0,4)].join('\n');
+        notice(finalAnswer);
+        break;
       }
       if (review && !toolCalls.length) {
         // Hold the proposed answer until a fresh reviewer has checked it. Bad
@@ -5592,18 +5729,7 @@ export async function runChatOrAgentStream({
         notice(stepText);
         break;
       }
-      // A preflight can reject a claim, but cannot create an approval
-      // request. Give the model one opportunity to fix that specific error
-      // before publishing a buffered draft. No permissions change here.
-      if(holdAnswer && !toolCalls.length && hasNext && !approvalCorrected && !awaitingUser &&
-         !review && !recovery && !planMode && permissionMode==='full-auto' &&
-         (planWatch?.evidenceGap||inquiry?.blocked) && misstatesToolApproval(stepText,planState.goal)){
-        approvalCorrected=true;
-        lastStepText='';
-        apiMessages.push({role:'user',content:'[Validation status, no new permission] Full Auto is active. No user approval was requested for the evidence check. Correct the stated blocker. Complete the missing inspection and proceed only within the original scope. Respect real restrictions and decisions. If blocked, name the specific missing observation or external constraint. '+(inquiry?.guidance()||'')});
-        continue;
-      }
-      const unsupported=holdAnswer&&ACTION_CLAIM_RE.test(stepText)&&
+      const unsupported=holdAnswer&&((requestedChange&&!actionProved)||Object.keys(unresolved).length>0)&&ACTION_CLAIM_RE.test(stepText)&&
         !/(?:완료|변경|수정|저장|실행|통과)(?:하지|할 수 없|되지)|실패|보류|\b(?:failed|unable|cannot|not completed|could not)\b/i.test(stepText);
       if (holdAnswer && !unsupported && stepText) notice(stepText);
       if (review && stepText.trim()) notice(stepText);
@@ -5612,12 +5738,14 @@ export async function runChatOrAgentStream({
           missingAction=true;
           const openChecks=Object.values(unresolved);
           const noAction=requestedChange&&!actionProved;
-          if(!claimNudged&&hasNext&&!awaitingUser&&useTools){
+          const technical=work.contract&&work.probes&&Object.keys(unresolved).some(id=>work.probes[id])?advanceRecovery(work):null;
+          if((!claimNudged||technical&&technical.attempt<=3&&work.sequence>nudgedAt)&&hasNext&&!awaitingUser&&useTools){
             claimNudged=true;
-            apiMessages.push({role:'user',content:noAction||!openChecks.length
+            nudgedAt=work.sequence??0;
+            apiMessages.push({role:'user',content:technical?.advice||(noAction||!openChecks.length
               ? '[Execution check, no new permission] No supporting action or unresolved failed check. Inspect the current state. Complete and verify only requested work or explain the blocker. Do not repeat successful changes.'
               : '[Execution check, no new permission] These checks are still open: '+openChecks.slice(0,6).join('; ')+
-                '. Rerun them (or a check that covers them) after fixing the cause, or explain why they no longer apply. Do not repeat successful changes.'});
+                '. Rerun them (or a check that covers them) after fixing the cause, or explain why they no longer apply. Do not repeat successful changes.')});
             continue;
           }
           // After real work the report stays visible, prefixed with the open checks.
@@ -5671,7 +5799,7 @@ export async function runChatOrAgentStream({
           useTools &&
           !isSubagent &&
           !planMode &&
-          !planState.plan?.readyForApproval &&
+          !waitingForUser() &&
           !lastStepRejected &&
           (checkPlan || missingPlan) &&
           (openSteps.length > 0 || missingPlan) &&
@@ -5775,7 +5903,7 @@ export async function runChatOrAgentStream({
         checkpointRecorder, model, modelCapabilities, sendEvent:(ev,data)=>{if(!toolSignal.aborted)sendEvent(ev,data)},
         // Facts about the running call for its card (merged into tool.meta on the page and the server mirror)
         progress:(meta)=>{if(!toolSignal.aborted&&meta&&typeof meta==='object')sendEvent('tool_progress',{id:tc.id,name:tc.function.name,meta})},
-        planState, inquiry, permissionMode, readCache, observedFiles, outputs, session: sessionToolCtx, catalog, restricted: planMode || isSubagent || toolProfile === 'readonly',
+        planState, inquiry, checkState:work, permissionMode, readCache, observedFiles, outputs, session: sessionToolCtx, catalog, restricted: planMode || isSubagent || toolProfile === 'readonly',
         account, customSnapshot, memoryEvidence:onSources,
       });
       const reads = new Map(); // call id -> look-up that is already running
@@ -5830,10 +5958,11 @@ export async function runChatOrAgentStream({
         }
       };
       let askedThisBatch=questions.active;
+      let technicalConflict=false;
       for (const [callIndex, tc] of toolCalls.entries()) {
         if (signal.aborted) break;
         const toolName = tc.function.name;
-        if (!planState.requireInitial && !askedThisBatch && !considered.has(tc.id) && !lastStepRejected && !planState.plan?.readyForApproval && !inbox?.pending && !(job && budget().reason)) startReads(callIndex);
+        if (!planState.requireInitial && !askedThisBatch && !considered.has(tc.id) && !lastStepRejected && !waitingForUser() && !inbox?.pending && !(job && budget().reason)) startReads(callIndex);
         // Keep pairs for all tool calls. Drain reads already started in
         // parallel, but never issue a new action against an obsolete prompt.
         if (inbox?.pending && !reads.has(tc.id)) {
@@ -5868,6 +5997,7 @@ export async function runChatOrAgentStream({
               !path.relative(path.resolve(f.workspace,f.path),path.resolve(primaryWorkspace,parsedArgs.path))))
             parsedArgs.check='not_contains';
         }
+        activePlanCheck = toolName === 'update_plan' ? {id:tc.id, start:performance.now()} : undefined;
         if (!reads.has(tc.id)) sendEvent('tool_start', {
           id: tc.id,
           name: toolName,
@@ -5898,7 +6028,16 @@ export async function runChatOrAgentStream({
           deferCall(tc);
           continue;
         }
-        if (lastStepRejected || planState.plan?.readyForApproval) {
+        if(technicalConflict&&!planInspection(toolName)&&toolName!=='update_plan'){
+          const output='Not executed. Reconsider after the verification conflict. Inspect the missing facts before requesting a change.';
+          const meta={notExecuted:true,noEvidence:true,technicalWait:true};
+          sendEvent('tool_result',{id:tc.id,name:toolName,status:'error',output,meta});
+          reply(tc,output);
+          onResult({id:tc.id,name:toolName,args:parsedArgs,status:'error',output,meta});
+          continue;
+        }
+        if (lastStepRejected || waitingForUser()) {
+          blockedCalls=true;
           const output = 'Waiting for user input. No action taken.';
           sendEvent('tool_result', { id: tc.id, name: toolName, status: 'rejected', output });
           reply(tc, output);
@@ -5948,6 +6087,8 @@ export async function runChatOrAgentStream({
           }
         }
         if (parseFailed) {
+          if(toolName==='update_plan'&&/^Invalid update_plan\.(?:steps|append_steps)\b/.test(parseErrorMsg))
+            parseErrorMsg+=' Send an array of objects with a nonempty title. Keep the existing checklist and reuse the evidence already collected.';
           const meta={notExecuted:true,noEvidence:true};
           sendEvent('tool_result', { id: tc.id, name: toolName, status: 'error', output: parseErrorMsg, meta });
           reply(tc, parseErrorMsg);
@@ -6143,7 +6284,15 @@ export async function runChatOrAgentStream({
             result = await whileBusy(steering,'tool',toolName,()=>read.done);
             readSources = read.sources;
           } else if(toolName==='ask_user'){
-            result=questionResult(await questions.call(parsedArgs,step));
+            const prompts=Array.isArray(parsedArgs.questions)?parsedArgs.questions:[parsedArgs];
+            const waiver=(!parsedArgs.action||parsedArgs.action==='ask')&&
+              prompts.some(q=>validationApproval({ready_for_approval:true,summary:q?.question},planState.goal)||
+                misstatesToolApproval(q?.question,planState.goal));
+            if(waiver&&permissionMode==='full-auto'&&!planMode&&(planState.technicalGap||inquiry?.blocked||recoveryKey(work))){
+              planState.technicalGap=true;
+              result={output:'No form opened. An internal check is not a user decision. Verify the missing fact or describe the technical blocker.',
+                meta:{technicalWait:true,refused:true,noEvidence:true}};
+            }else result=questionResult(await questions.call(parsedArgs,step));
           } else if(job && toolName==='recall_evidence'){
             result=recallEvidence(state,parsedArgs);
           } else if (job && toolName === 'wait_for_condition') {
@@ -6155,6 +6304,13 @@ export async function runChatOrAgentStream({
               return ['apply_edits','write_file','edit_file','delete_file','skill_save','init_agents_md','run_powershell'].includes(toolName)
                 ? task : untilAborted(task,signal);
             });
+          }
+          if(toolName==='read_file'&&work.contract?.structured?.length&&result?.meta?.sha256){
+            const proof=await observeContractRead(work,result.meta,{sessionId,earlier,signal});
+            if(proof){
+              const note='\n[Historical field evidence only; not current file contents] '+JSON.stringify(proof);
+              result={...result,output:result.output+note,...(result.retained?{retained:result.retained+note}:{})};
+            }
           }
           // Stopped right after a file was changed: record the change instead of calling it an error
           if (!result?.meta?.fileChanged) signal.throwIfAborted();
@@ -6170,6 +6326,27 @@ export async function runChatOrAgentStream({
           const shots = [result.visionImage, ...(result.visionImages || [])].filter(Boolean);
           const visionAttached = Boolean(shots.length && supportsVision);
           const resultMeta = { ...(result.meta || {}), ...(visionAttached ? { visionAttached: true } : {}) };
+          if(checkpointRecorder?.unchangedLines&&resultMeta.fileVerified&&resultMeta.fileChanged&&
+             ['apply_edits','edit_file','write_file'].includes(toolName)){
+            const kept=[];
+            // Optional corroboration only. A failed comparison cannot undo a
+            // completed write or claim that an unverified range was kept.
+            for(const f of resultMeta.files||[resultMeta]){
+              if(signal.aborted)break;
+              if(!f.beforeHash||f.beforeHash===f.sha256)continue;
+              const unchanged=await checkpointRecorder.unchangedLines(resultMeta.workspace,f.path,f.sha256,signal).catch(()=>null);
+              if(!unchanged)continue;
+              f.lineProof=unchanged;
+              kept.push([f.path,unchanged.prefix,unchanged.suffix,unchanged.lines]);
+            }
+            if(kept.length)result.retained=(result.retained||result.output)+
+              '\nCheckpoint comparison [path, unchanged leading lines, unchanged trailing lines, total lines after]: '+JSON.stringify(kept);
+          }
+          if(toolName==='assert_state'&&resultMeta.asserted===false){
+            resultMeta.checkKind=work.contract?.strictAssertions?'required':'failed';
+          }
+          if(resultMeta.technicalWait||resultMeta.planApprovalConflict)technicalConflict=true;
+          if (activePlanCheck) Object.assign(resultMeta, planTiming(activePlanCheck));
           if(resultMeta.planRejected&&planWatch?.repeated(resultMeta.planIssue||'format')){
             // Evaluate corrected proposals normally. Only failed validations
             // count as repeats, even when the model rewrites its summary.
@@ -6209,6 +6386,8 @@ export async function runChatOrAgentStream({
             (visionAttached
               ? '\n[' + (result.visionImage ? 'Vision screenshot image' : 'The image is') + ' attached in the following multimodal user frame for direct visual inspection.]'
               : ''), cap));
+          if(resultStatus==='done'&&!textProtocol&&!visionAttached&&!readSources?.length&&!result.retained)
+            reuseObservation(apiMessages,msg,parsedArgs,resultMeta,result.output);
           if(readSources?.length&&resultStatus==='done'){
             const present=readSources.filter(r=>msg.content.includes(r.text)&&(!r.title||msg.content.includes(r.title)));
             const rows=present.map(r=>r.title?{...r,text:r.title+' · '+r.text}:r);
@@ -6227,7 +6406,7 @@ export async function runChatOrAgentStream({
           });
         } catch (err) {
           const errText = `Tool error (${toolName}): ${err.message}`;
-          const meta=selectionFailure(toolName,err);
+          const meta=activePlanCheck ? {...selectionFailure(toolName,err), ...planTiming(activePlanCheck)} : selectionFailure(toolName,err);
           sendEvent('tool_result', {
             id: tc.id,
             name: toolName,
@@ -6256,7 +6435,9 @@ export async function runChatOrAgentStream({
         if (rows.length) toolSources.set(msg, rows);
       }
 
-      if(inquiry?.recheck&&!inquiry.reviewGap&&!signal.aborted){
+      if(inquiry?.recheck&&!inquiry.reviewGap&&!signal.aborted&&
+        (planState.recheckAt==null||planState.recheckAt!==work.investigation?.after)){
+        planState.recheckAt=work.investigation?.after;
         const next=inquiry.reproduced?'':'Recheck the failed assumption using current evidence before editing again. '+inquiry.instructions;
         apiMessages.push({role:'user',content:'[Investigation required, no new permission] '+next+inquiry.refreshHint()});
       }
@@ -6266,7 +6447,7 @@ export async function runChatOrAgentStream({
         apiMessages.push({ role: 'user', content: (restoredPlan.provisionalFrom!=null?'[Temporary checklist for additional work. No new permission.]\n':'[Live checklist restored on resume. No new permission.]\n') +
           renderPlanForModel(restoredPlan) + '\nKeep this plan current with update_plan. Verify the current step before advancing.' });
       }
-      if (regularGuard && !lastStepRejected && !planState.plan?.readyForApproval) {
+      if (regularGuard && !lastStepRejected && !waitingForUser()) {
         const round=collectedToolEvents.slice(lastCheckedTools);
         const stall=regularGuard.observe(round);
         lastCheckedTools=collectedToolEvents.length;
@@ -6289,7 +6470,7 @@ export async function runChatOrAgentStream({
           blockedRounds=0;
         }
       }
-      if (progress && !signal.aborted && !lastStepRejected && !planState.plan?.readyForApproval) {
+      if (progress && !signal.aborted && !lastStepRejected && !waitingForUser()) {
         pendingRecovery = progress.observe(collectedToolEvents.slice(lastCheckedTools));
         lastCheckedTools = collectedToolEvents.length;
         // If the proposed final answer used tools, review the next candidate.
@@ -6347,20 +6528,21 @@ export async function runChatOrAgentStream({
     // check nor a reviewer pass can authorize completion for a different file
     // version. Perform the final read after hooks and before reporting success.
     if (checkActions && !signal.aborted && !pauseReason && !endState && !lastStepRejected &&
-        !planState.plan?.readyForApproval) {
+        !waitingForUser()) {
       await verifyFileGoals(work,fileGoals,signal);
       checkTests(finalAnswer);
       const drift = await verifyVersions(work,activeWorkspaces,signal);
       for (const file of drift) unresolved['version:'+file]='최종 파일 상태 불일치 · '+file;
       metrics.stale += drift.length;
     }
-    const pendingPlan = clarify || (!separateReply() && planState.plan && (planState.plan.readyForApproval || !planIsFinished(planState.plan)));
+    const pendingPlan = clarify || blockedCalls || !!planState.waitForInput || (!separateReply() && planState.plan && (planState.plan.readyForApproval || !planIsFinished(planState.plan)));
     // An action was asked for and the answer says it is done, but no tool changed anything.
-    const falseClaim = (actionAsked || requestedChange) && !lastStepRejected && !planState.plan?.readyForApproval && completionClaim(finalAnswer) && !stateChanged() && !goalConfirmed();
-    let unverified = Boolean(endState?.outcome === 'unverified' || hookFailed || (mode==='agent' && !planMode && !clarify && !lastStepRejected && !planState.plan?.readyForApproval &&
+    const falseClaim = (actionAsked || requestedChange) && !lastStepRejected && !waitingForUser() && completionClaim(finalAnswer) && !stateChanged() && !goalConfirmed();
+    let unverified = Boolean(endState?.outcome === 'unverified' || hookFailed || (mode==='agent' && !planMode && !clarify && !lastStepRejected && !waitingForUser() &&
       (missingAction || (requestedChange && !actionProved) || Object.keys(unresolved).length>0 || falseClaim)));
     if (unverified) metrics.verified = 0;
     let outcome=endState?.outcome||(pauseReason?'paused':unverified?'unverified':lastStepRejected||pendingPlan?'pending':'completed');
+    if(outcome==='completed'&&(unverified||pendingPlan||lastStepRejected))outcome=unverified?'unverified':'pending';
     let unverifiedNote='';
     if(unverified&&!signal.aborted&&!pauseReason&&!lastStepRejected&&!endState){
       const labels=[...Object.values(unresolved).filter(l=>!heldLabels.includes(l)).slice(0,5),...(hookFailed?['post_turn 훅 실패: '+hookFailed]:[])];

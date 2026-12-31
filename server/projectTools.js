@@ -9,7 +9,7 @@ import {resolveWorkspaceTarget,runPowerShellCommand} from './workspace.js';
 const file={type:'string',minLength:1};
 const files={type:'array',items:file,minItems:1,maxItems:64};
 const roots={type:'array',items:file,minItems:1,maxItems:32,description:'Optional source directories for dependencies, architecture or test discovery, e.g. ["src","server","bench"]. Follows their local imports. Include all relevant importer and test folders.'};
-const config={type:'string',description:'Optional workspace tsconfig/jsconfig path. Defaults to the nearest config for path.'};
+const config={type:'string',description:'Optional confirmed tsconfig/jsconfig path. Omit to discover the nearest config. Do not guess a filename.'};
 export const projectTools=[
   {type:'function',function:{name:'project_inspect',description:'Read-only TypeScript/JS workspace analysis. Inspect import cycles with architecture and optionally enforce rules from one path prefix to another. For diagnostics supply one config or a list of configs to check sequentially. Find cross-file symbol references, diagnostics, direct dependencies and transitive importers, or related tests. Use path for a source file. For references give a name and optional declaration line. Page via offset.',
     parameters:{type:'object',required:['operation'],additionalProperties:false,properties:{config,roots,path:file,
@@ -22,6 +22,12 @@ export const projectTools=[
 ];
 
 export async function inspectProject(root,args,signal){
+  // A workspace-root shorthand is not a tsconfig file. Use normal config
+  // discovery, while still executing diagnostics and reporting real errors.
+  // Never substitute a missing named config or widen a multi-project query.
+  if(args.operation==='diagnostics'&&!args.configs&&typeof args.config==='string'&&/^\.([\\/])?$/.test(args.config)){
+    args={...args,config:undefined};
+  }
   if(args.roots&&!['dependencies','architecture','tests'].includes(args.operation))throw Error('Use roots for dependency, architecture or test discovery. Use config for type queries.');
   if(args.rules&&args.operation!=='architecture')throw Error('Rules require architecture.');
   if(args.configs&&(args.config||args.operation!=='diagnostics'))throw Error('Use configs only for multi-project diagnostics, without config.');
@@ -33,7 +39,27 @@ export async function inspectProject(root,args,signal){
       const key=config?path.resolve(root,config):null;
       if(seen.has(key))continue;
       if(projects.length>=32)throw Error('More than 32 referenced configs. Diagnose smaller groups.');
-      const result=await analyzeProject(root,{...args,configs:undefined,config},signal);
+      let result;
+      try{result=await analyzeProject(root,{...args,configs:undefined,config},signal)}
+      catch(error){
+        // An auto-discovered project check can replace a missing, guessed
+        // default selector, but never access errors, bad source paths, an
+        // executed failing check, a named project or a multi-project run.
+        if(!args.configs&&args.path&&config===args.config&&/^(?:ts|js)config\.json$/i.test(path.basename(config||''))&&
+           error.message==='Project file missing or outside workspace: '+config){
+          try{
+            const src=scopedPath(root,args.path),candidate=scopedPath(root,config);
+            if((await fs.stat(src.resolved)).isFile()){
+              const absent=await fs.lstat(candidate.resolved).then(()=>false,e=>e.code==='ENOENT');
+              if(absent){
+                error.missingProjectConfig=true;
+                error.message+=' Use diagnostics on the same path without config for automatic discovery, unless this config is required.';
+              }
+            }
+          }catch{/* Preserve the original file/access error. */}
+        }
+        throw error;
+      }
       const {items:found,...project}=result;
       seen.add(key);
       if(project.config)seen.add(path.resolve(root,project.config));
