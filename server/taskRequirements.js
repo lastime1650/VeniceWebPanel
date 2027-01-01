@@ -117,7 +117,10 @@ export function buildRequirements(requests,prior,scope,baseGoals,editing,priorSt
     // Strip only the test invocation. Preserve any separate request to
     // launch the application, even when it occurs in the same sentence.
     const line=instruction.replace(/\.(?:py|[cm]?[jt]sx?)['"\x60]?(?:을|를)?\s*(?:unittest|pytest|vitest|jest|node\s+--test)(?:으)?로\s*(?:실행|검증|돌려)/gi,' ')
-      .replace(/\b(?:run|execute)\s+node\s+--test\b/gi,' ');
+      .replace(/\b(?:run|execute)\s+node\s+--test\b/gi,' ')
+      // Contrasting levels of proof is not a request to run the program.
+      // Keep any separate imperative to launch it in the same sentence.
+      .replace(/(?:실행|기동|런타임)\s*(?:검증|검사|결과|확인)?(?:을|를|의)?\s*(?:차이|구분|구별)/g,' ');
     if(/(?:프로그램|앱|서버|앱을|모듈|스크립트|바이너리|\.m?js|\.py|\.exe).{0,30}(?:실행|기동|띄워)|런타임\s*검증|\b(?:run|launch|start|execute)\s+(?:the\s+)?(?:app|program|server|module|script|binary|node\b)|\bruntime verification\b/i.test(line)&&
       !/(?:실행|기동)\s*(?:방법|여부)|how to |테스트|run_tests|\.test\./i.test(line)){
       runtime=!/실행(?:하거나\s*(?:편집|수정|변경))?하지\s*(?:마|말)|실행\s*금지|(?:do not|don't|never)\s+(?:run|execute|launch)\b/i.test(line);

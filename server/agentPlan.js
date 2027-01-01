@@ -220,6 +220,7 @@ export function createPlanWatch(saved) {
   // proposal is not a milestone, and a forced function cannot gather evidence.
   const clearRejection=()=>{
     delete counters.issue;
+    delete counters.reason;
     delete counters.repeats;
     delete counters.inspectNext;
   };
@@ -227,7 +228,7 @@ export function createPlanWatch(saved) {
     snapshot:()=>({...counters}),
     clearRejection,
     get evidenceGap(){return counters.issue==='evidence'},
-    repeated(issue){return counters.issue===issue&&counters.repeats>=2},
+    repeated(issue,reason){return counters.issue===issue&&(!reason||reason===counters.reason)&&counters.repeats>=2},
     takeInspection(){
       if(!counters.inspectNext)return false;
       delete counters.inspectNext;
@@ -244,9 +245,11 @@ export function createPlanWatch(saved) {
           if(t.args?.steps?.length||t.args?.append_steps?.length)counters.sinceSnapshot=0;
         }else if(t.status==='error'){
           const issue=t.meta?.planIssue||'format';
-          counters.repeats=counters.issue===issue?counters.repeats+1:1;
+          const reason=t.meta?.planReason;
+          counters.repeats=counters.issue===issue&&reason===counters.reason?counters.repeats+1:1;
           counters.issue=issue;
-          counters.inspectNext=issue==='evidence'&&counters.repeats>=2;
+          counters.reason=reason;
+          counters.inspectNext=issue==='evidence'&&counters.repeats>=2&&!t.meta?.autoEvidence;
         }
         return;
       }
@@ -255,7 +258,8 @@ export function createPlanWatch(saved) {
         // One read may lead to further lookups. Do not restore the named
         // choice until a corrected report or a plain checklist is accepted.
         if(counters.issue==='evidence'||counters.issue==='verify'){
-          counters.repeats=0;
+          // Reading an unrelated file must not hide a recurring named gap.
+          if(counters.issue!=='evidence'||!counters.reason)counters.repeats=0;
           delete counters.inspectNext;
         }else clearRejection();
       }

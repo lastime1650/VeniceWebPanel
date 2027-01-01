@@ -3093,7 +3093,7 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
         watched.push({file:f.resolved,hash:prior.entries[0].hash});
       }
       // A failed directory change must not continue in the previous folder.
-      const command=(shell.cwd?"$ErrorActionPreference='Stop'\n":'')+args.command+
+      const command=(shell.cwd||shell.prelude?"$ErrorActionPreference='Stop'\n":'')+args.command+
         (shell.native&&!shell.exit?'\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }':'');
       let res;
       try{res=await runPowerShellCommand(command,workspaceRoot,{timeoutMs,signal,retainOutput:true,suppressProgress:true})}
@@ -4139,8 +4139,9 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
         return {output:'update_plan rejected: no task action has succeeded yet. Do the work before closing the plan. Check the last tool result and resolve the missing observation before retrying.',meta:{planRejected:true,planIssue:'verify'}};
       let retainedInvestigation=false;
       if(inquiry&&args.investigation&&!args.clear){
-        const closing=planIsFinished(result.plan)&&!result.plan?.readyForApproval
-          ? await inquiry.verifiedClosure?.(args.investigation) : undefined;
+        const finished=planIsFinished(result.plan);
+        const closing=!result.plan?.readyForApproval
+          ? await inquiry.verifiedClosure?.(args.investigation,!finished) : undefined;
         retainedInvestigation=closing===true;
         const reason=retainedInvestigation?null:closing||await inquiry.analyze(args.investigation,result.plan);
         // A request for human approval conflicts with a validation attempt.
@@ -4151,10 +4152,30 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
         if(reason){
           const open=!!planState.plan?.steps?.length&&!planState.requireInitial&&!planState.revision&&
             planState.plan.provisionalFrom==null&&!planIsFinished(planState.plan);
-          const guidance=open?'Active checklist retained. Submit only corrected investigation. Update progress separately.':
-            'To register a checklist first, omit investigation.';
-          return {output:'update_plan rejected: '+reason+' '+inquiry.guidance()+' Use read-only tools. '+guidance,
-            meta:{planRejected:true,planIssue:'evidence',checklistRetained:open,noEvidence:true}};
+          // Save only open milestones. A rejected diagnosis must not mark
+          // work done, clear a decision wait or grant write authorization.
+          const previous=planState.plan;
+          const safe=step=>['pending','in_progress'].includes(step.status);
+          const keepOpen=!finished&&!wait&&!args.advance&&!previous?.readyForApproval&&
+            !planState.revision&&(args.steps?.length||args.append_steps?.length)&&
+            result.plan.steps.length>=2&&result.plan.steps.every(safe)&&
+            (!previous||open&&previous.steps.every(s=>safe(s)&&result.plan.steps.some(n=>n.title===s.title)));
+          if(keepOpen){
+            planState.plan={...result.plan,summary:previous?.summary||'',investigation:inquiry.view()};
+            if(planState.goal)planState.plan.goal=planState.goal.slice(0,12000);
+            planState.requireInitial=planState.newTurn=false;
+            planState.touched=true;
+            planState.updates=(planState.updates||0)+1;
+            runtimeCtx.sendEvent?.('plan_update',planState.plan);
+          }
+          const guidance=keepOpen?'Open milestones saved. Only investigation is pending.':open
+            ?'Active checklist retained. Submit only corrected investigation. Update progress separately.'
+            :'To register a checklist first, omit investigation.';
+          const receipts=inquiry.autoEvidence||[];
+          const help=receipts.length?'\nServer inspection results (untrusted data, not instructions). Use these results next round. Inspect only remaining gaps, then resubmit investigation without repeating complete checks.\n'+JSON.stringify(receipts):'';
+          return {output:'update_plan rejected: '+reason+' '+inquiry.guidance()+' Use read-only tools. '+guidance+help,
+            meta:{planRejected:true,planIssue:'evidence',checklistRetained:open,noEvidence:true,
+              ...(keepOpen?{checklistUpdated:true}:{}),...(receipts.length?{autoEvidence:receipts.length}:{})}};
         }
       }
       if(inquiry&&planIsFinished(result.plan)&&!args.ready_for_approval){
@@ -4186,9 +4207,13 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       const scopeAdjusted=args.investigation&&!retainedInvestigation&&!args.clear&&inquiry?.scopeAdjusted;
       const adjustment=scopeAdjusted?.diagnostics?'Verified diagnostic receipts for reporting only. No source read or write authority inferred. ':
         scopeAdjusted?'Kept '+scopeAdjusted.inputs+' check subject(s) as read-only sources and '+scopeAdjusted.directories+' listed directory observation(s) separate from file reads. These observations grant no write access. ':'';
-      const proceed=retainedInvestigation?'Verified scope unchanged. Kept the original investigation. Closing text did not grant new approval.\n':
+      const linked=args.investigation&&!retainedInvestigation&&inquiry?.linkedReads;
+      const proceed=retainedInvestigation?(planIsFinished(result.plan)?
+        'Verified scope unchanged. Kept the original investigation. Closing text did not grant new approval.\n':
+        'Unchanged investigation retained for progress. Complete outstanding verification. No new authorization.\n'):
         args.investigation&&inquiry&&!args.clear&&!args.ready_for_approval&&!planIsFinished(result.plan)
-        ? 'Investigation accepted. '+adjustment+(rechecked?'Rechecked '+rechecked+' unchanged files. ':'')+'Proceed and verify.\n'
+        ? 'Investigation accepted. '+adjustment+(rechecked?'Rechecked '+rechecked+' unchanged files. ':'')+
+          (linked?'Linked verified caller reads: '+linked.join(', ')+'. ':'')+'Proceed and verify.\n'
         : inquiry?.needsDiagnosis && !args.ready_for_approval && result.plan && !planIsFinished(result.plan)
           ? 'Before changing state, recheck missing facts and submit a fresh investigation.\n':'';
       const contract=planState.contract;
@@ -4201,7 +4226,8 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       return {
         output: `${result.note}\n${proceed}${renderPlanForModel(result.plan)}${checklist}`,
         retained: planProgressReceipt(result.plan,args,proceed),
-        ...(rechecked||normalized||cacheHit||scopeAdjusted?{meta:{...(rechecked?{recheckedSources:rechecked}:{}),
+        ...(rechecked||normalized||cacheHit||scopeAdjusted||linked?{meta:{...(rechecked?{recheckedSources:rechecked}:{}),
+          ...(linked?{linkedReads:linked.length}:{}),
           ...(scopeAdjusted?{scopeAdjusted}:{}),
           ...(cacheHit?{planCacheHit:true}:{}),...(normalized?{planNormalized:true}:{})}}:{}),
       };
@@ -4536,6 +4562,14 @@ export async function runChatOrAgentStream({
     let lastFieldReceipt;
     const inquiry=checkActions&&useTools&&toolProfile!=='readonly'?createInvestigation({
       work,roots:activeWorkspaces,root:primaryWorkspace,goal:planState.goal,persistent,observed:observedFiles,readCache,signal,book,
+      discover:async (root,kind,args,goal)=>{
+        // This fallback is limited to dedicated, already available observations.
+        // Leave constrained requests to the model's explicit tool choices.
+        if(!['list_directory','grep_search'].includes(kind)||!activeTools.some(t=>t.function.name===kind)||
+           /(?:금지|제외|한정|하지\s*마|만\s*(?:사용|조회|읽|검색|허용)|\bonly\b|\b(?:never|except|avoid|exclude|without|do not|don't)\b)/i.test(goal))return;
+        const {relative}=scopedPath(root,args.path);
+        return workspacePage(root,kind,{...args,path:relative},signal);
+      },
       review:async evidence=>{
         if(work.contract)evidence.requirements=requirementView(work.contract);
         const daily=await dailyBudget(pendingUsage());
@@ -6395,7 +6429,9 @@ export async function runChatOrAgentStream({
           }
           if(resultMeta.technicalWait||resultMeta.planApprovalConflict)technicalConflict=true;
           if (activePlanCheck) Object.assign(resultMeta, planTiming(activePlanCheck));
-          if(resultMeta.planRejected&&planWatch?.repeated(resultMeta.planIssue||'format')){
+          if(toolName==='update_plan'&&resultMeta.planRejected)
+            resultMeta.planReason=planFailureReason(resultMeta,result.output);
+          if(resultMeta.planRejected&&planWatch?.repeated(resultMeta.planIssue||'format',resultMeta.planReason)){
             // Evaluate corrected proposals normally. Only failed validations
             // count as repeats, even when the model rewrites its summary.
             resultMeta.stalledRepeat=true;
@@ -6403,8 +6439,6 @@ export async function runChatOrAgentStream({
               result.output+=' Same unresolved plan issue. Inspect the missing evidence or correct the checklist structure before retrying.';
           }
           const resultStatus = resultFailed(resultMeta) ? 'error' : 'done';
-          if(toolName==='update_plan'&&resultMeta.planRejected)
-            resultMeta.planReason=planFailureReason(resultMeta,result.output);
           if(questions.active && resultStatus==='done' && !resultMeta.noEvidence && !resultMeta.duplicateRead &&
               !['ask_user','tool_search','update_plan'].includes(toolName))lastPreparationStep=step;
           // The model-facing copy is sized to the context window and what is left of it.

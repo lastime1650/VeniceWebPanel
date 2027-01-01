@@ -24,7 +24,8 @@ test('UI and server agree on Ultra; migrate only stock copies',()=>{
   const edited=ULTRA_PROMPT+'\nAcme only';
   assert.equal(resolvePresetText(preset.id,edited,preset.prompt),edited);
   assert.equal(chatContract(edited,'return JSON',[],web).ultra,false);
-  const src=fs.readFileSync(new URL('../server/ultraPrompt.js',import.meta.url),'utf8');
+  // JS template literals normalize CRLF, including on a Windows checkout.
+  const src=fs.readFileSync(new URL('../server/ultraPrompt.js',import.meta.url),'utf8').replaceAll('\r\n','\n');
   const get=name=>src.split('const '+name+' = `')[1].split('`;')[0];
   const v1=get('ULTRA_V1').replace('$'+'{ULTRA_WEB_RESEARCH}',get('ULTRA_WEB_RESEARCH'));
   assert.equal(createHash('sha256').update(v1).digest('hex'),'f937fe100f0c69a9c5bba81178b6f5c59e9d031682b86db3c53f954b676428ce');

@@ -484,9 +484,17 @@ export async function workspacePage(root, kind, args, signal) {
   const limit=Math.min(args.limit||(listing?200:80),500),offset=args.offset||0;
   const depth=listing?Math.max(1,Math.min(args.depth||2,4)):Infinity;
   let skipped=0,ignored=0,seen=0,more=false,firstIssue,chars=0;
+  let binaryAssets=0,scanned=0;
+  const matchPaths=new Set();
   const rows=[];
   const rel=p=>path.relative(root,p).replaceAll('\\','/');
   const skip=(p,why)=>{skipped++;firstIssue||=rel(p)+' ('+why+')'};
+  // A NUL in source can be UTF-16 or damaged input. Only known binary
+  // assets with binary content are outside the scope of text search.
+  const skipBinary=p=>{
+    if(/\.(?:png|jpe?g|gif|webp|ico|bmp|tiff?|avif|woff2?|ttf|otf|mp[34]|ogg|wav|mov|webm|glb|zip|gz|7z|rar|pdf|exe|dll|pdb|pyc|class|wasm|bin|onnx)$/i.test(p))binaryAssets++;
+    skip(p,'binary');
+  };
   const push=line=>{
     if(++seen<=offset)return;
     if(rows.length>=limit||chars+line.length>110000){more=true;return}
@@ -523,16 +531,19 @@ export async function workspacePage(root, kind, args, signal) {
         for(const [i,index] of matchBatch(nul<0?lines:lines.slice(0,nul))){
           const line=lines[i],start=Math.max(0,index-105);
           const text=(start?'…':'')+line.slice(start,start+300)+(line.length>start+300?'…':'');
+          const previous=rows.length;
           push(rel(p)+':'+(before+i+1)+': '+text);
+          if(rows.length>previous)matchPaths.add(rel(p));
           if(more)return false;
         }
-        if(nul>=0){skip(p,'binary');return false}
+        if(nul>=0){skipBinary(p);return false}
         return true;
       };
       if(s.size<=MAX_READ_BYTES){
         const content=await fsp.readFile(p,'utf8');
-        if(content.includes('\0')){skip(p,'binary');return}
+        if(content.includes('\0')){skipBinary(p);return}
         matchLines(content.split(/\r?\n/),0);
+        if(!more)scanned++;
       }else{
         stream=fs.createReadStream(p,{encoding:'utf8',signal});
         lines=createInterface({input:stream,crlfDelay:Infinity});
@@ -543,7 +554,8 @@ export async function workspacePage(root, kind, args, signal) {
           if(!(go=matchLines(batch,before)))break;
           before+=batch.length;batch=[];size=0;
         }
-        if(go&&batch.length)matchLines(batch,before);
+        if(go&&batch.length)go=matchLines(batch,before);
+        if(go)scanned++;
       }
     }catch(e){signal?.throwIfAborted();if(e.slowPattern)throw e;skip(p,e.code||'unreadable')}
     finally{lines?.close();stream?.destroy()}
@@ -572,11 +584,14 @@ export async function workspacePage(root, kind, args, signal) {
   const notes=[];
   if(more)notes.push('TRUNCATED: next offset='+ (offset+rows.length)+' with the same arguments');
   if(skipped)notes.push('SKIPPED '+skipped+' input(s), first: '+firstIssue);
+  if(binaryAssets)notes.push(binaryAssets+' binary asset(s) outside text search. Other skipped inputs: '+(skipped-binaryAssets));
   if(ignored)notes.push('Excluded '+ignored+' generated/vendor directories. Use include_ignored=true to include.');
-  const none=skipped?'Search incomplete.':offset?'End of results.':listing?'(empty directory)':grep?'No matches found.':'No matching files found.';
+  const incomplete=skipped>binaryAssets||!!binaryAssets&&!scanned;
+  const none=incomplete?'Search incomplete.':offset?'End of results.':listing?'(empty directory)':grep?'No matches found.':'No matching files found.';
   return {output:[...notes.map(n=>'['+n+']'),rows.join('\n')||none].join('\n'),
     meta:{count:rows.length,offset,truncated:more,nextOffset:more?offset+rows.length:undefined,skipped,ignored,
-      noEvidence:skipped>0&&rows.length===0, searchFailed:!entry||!!(entry&&!entry.isDirectory()&&(!grep||skipped))}};
+      ...(grep?{binaryAssets,scanned,matchPaths:[...matchPaths],partial:more||offset>0||incomplete}:{}),
+      noEvidence:incomplete&&rows.length===0, searchFailed:!entry||!!(entry&&!entry.isDirectory()&&(!grep||skipped))}};
 }
 
 export function runPowerShellCommand(command, cwd, { timeoutMs = 90_000, signal, retainOutput = false, suppressProgress = false } = {}) {

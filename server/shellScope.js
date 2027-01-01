@@ -143,6 +143,7 @@ function commandShape(raw){
   const fallback={kind:'unknown',...(writes.test(text)?{issue:'ambiguous-output'}:{})};
   if(opaque)return fallback;
   const lines=text.split(/\s*(?:;|\r?\n)\s*/).filter(Boolean);
+  while(/^(?:\$ErrorActionPreference\s*=\s*(['"])Stop\1|\$ProgressPreference\s*=\s*(['"])SilentlyContinue\2)$/i.test(lines[0]))lines.shift();
   let cwd='';
   if(movement.test(lines[0])){
     const arg=words(lines.shift().replace(movement,''));
@@ -154,6 +155,24 @@ function commandShape(raw){
   if(lines.every(lookup))return {kind:'lookup',cwd,reads:lines.flatMap(contentInputs).map(at)};
   const exit=/^exit\s+\$LASTEXITCODE$/i.test(lines.at(-1));
   if(exit)lines.pop();
+  // One native check can be preceded by literal filesystem observations.
+  // Never attribute an aggregate exit to several native commands. Do not
+  // let printed output from a prelude manufacture a test summary.
+  if(lines.length>1||/\s+2>&1$/.test(lines[0])){
+    const action=native(words((lines.at(-1)||'').replace(/\s+2>&1$/,'')));
+    if(action&&isCheck(action.kind)){
+      const reads=[];
+      for(const prelude of lines.slice(0,-1)){
+        const parts=words(prelude);
+        if(!parts||!/^Get-(?:Item|FileHash)$/i.test(parts[0])||
+           !(parts.length===2||parts.length===3&&/^-(?:LiteralPath|Path)$/i.test(parts[1]))||
+           !filename(parts.at(-1))||action.kind==='test')return fallback;
+        reads.push(at(parts.at(-1)));
+      }
+      return {...action,inputs:action.inputs?.map(at),cwd,native:true,exit,reads,prelude:reads.length>0};
+    }
+    return fallback;
+  }
   if(lines.length!==1)return fallback;
   const cmd=lines[0];
   const redirect=/^(.*?)\s+(?:[1-6*]?>{1,2})\s*(.+?)\s*$/.exec(cmd);

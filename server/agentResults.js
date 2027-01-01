@@ -460,6 +460,23 @@ export function requiresTestRun(text) {
   return sentences(text).some(line=>line.split(/말고/).some(testIntent));
 }
 
+// In "change X's field to the value recorded in Y", the change verb
+// follows Y. Bind it to X and keep Y as a required observation. Only
+// join adjacent paths with an explicit object and a source qualifier.
+function indirectSources(line,names){
+  const sources=new Set();
+  for(let i=1;i<names.length;i++){
+    const prev=names[i-1],here=names[i];
+    const object=line.slice(prev.index+prev[0].length,here.index).trim();
+    const reference=line.slice(here.index+here[0].length,names[i+1]?.index).trim();
+    if(GOAL_NEGATION.test(object+reference)||/(?:하고|해서|한\s*후|다음|말고)/.test(object))continue;
+    if(!/^(?:파일\s*)?(?:(?:의|에서|안의)\s*)?[\p{L}\p{N}_. -]{0,50}(?:을|를|만)$/u.test(object))continue;
+    if(/^(?:파일\s*)?(?:에\s*(?:적힌|있는|기록된|저장된|기재된|표시된|정의된|명시된)|에서\s*(?:읽은|가져온|확인한|추출한))\s*[\p{L}\p{N}_. -]{1,50}(?:(?:으)?로|에\s*맞춰)\s*(?:수정|변경|바꿔|바꾸|고쳐|고치|업데이트|교체)/u.test(reference))
+      sources.add(i);
+  }
+  return sources;
+}
+
 // Derive positive and negative constraints from user turns in chronological
 // order; tool results and delegated session messages never authorize edits.
 export function taskScope(requests){
@@ -491,7 +508,7 @@ export function taskScope(requests){
         }
       }
       const compare=/(?:비교해|비교하|대조해|비교한|차이(?:점)?를?\s*(?:확인|분석|알려)|\bcompare\b|\bdiff\b)/i.test(line);
-      const related=new Set();
+      const related=indirectSources(line,names);
       const compareAt=compare?line.search(/비교|대조|차이/):-1;
       for(let i=names.length-1;i>=0;i--){
         const m=names[i], p=pathOf(m);
@@ -527,6 +544,7 @@ export function reportedDeletions(text){
 function fileGoalsInLine(raw){
   const line=deliveryNeutral(raw);
   const names=[...line.matchAll(FILE_TOKEN)].filter(m=>usable(pathOf(m)));
+  const indirect=indirectSources(line,names);
   const verbs=[];
   let start=0;
   for(const m of names){
@@ -545,7 +563,7 @@ function fileGoalsInLine(raw){
       .replace(/^(?:읽고|읽은\s*뒤|확인한\s*뒤)\s*/,'');
     const replace=/^(?:안의\s+)?(?:["'\x60][^"'\x60]+["'\x60]|[\p{L}\p{N}_-]+)(?:을|를)\s*(.+)$/u.exec(rest);
     // An unquoted adverb describes how to save a file, not its contents.
-    const fresh=/^(?:새로|새롭게|다시|따로|별도로)\s*(?:저장|생성|작성|만들|써|기록)/.test(rest);
+    const fresh=/^(?:도\s*)?(?:새로|새롭게|다시|따로|별도로)\s*(?:저장|생성|작성|만들|써|기록)/.test(rest);
     const value=!fresh&&(/^[\p{L}\p{N}_ -]{1,50}(?:인|값은)\s+([\p{L}\p{N}_-]+?)(?:으)?로\s*(?:수정|변경)/u.exec(rest)
       ||/^["'\x60]?([\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*?)["'\x60]?\s*(?:라고|이라고|을|를)\s*(?:적어|써|저장)/u.exec(rest)||/^(?:값(?:을|은)?\s*)?(-?\d+\.\d+)\s*(?:으로|로)\s*(?:수정|변경|바꿔)/u.exec(rest)||KO_VALUE.exec(rest)||EN_VALUE.exec(rest)||EN_WRITE.exec(left)||KO_WRITE.exec(rest)||(replace&&KO_VALUE.exec(replace[1])));
     const verb=fresh?'저장':/^(?:그|해당|선택한)\s*\S+(?:으로|로)\s*(?:수정|변경)/.exec(rest)?.[0]||/^(?:수정|변경|저장|편집)한\s*(?:뒤|후|다음)/.exec(rest)?.[0]||KO_EDIT.exec(rest)?.[1]||verbs[i]||/\b(fix|patch)\s+(?:the\s+)?(?:[\w-]+\s+){1,4}in\s+$/i.exec(left)?.[1];
@@ -556,7 +574,10 @@ function fileGoalsInLine(raw){
     // An unquoted "answer" is the deliverable, not required literal text.
     const replyFile=/^(?:파일\s*)?(?:에|으로|로)\s*(?:(?:최종\s*)?(?:답변?|응답|결과|요약)(?:을|를|만)?\s*)?(?:작성|적어|써|저장)/u.test(right)||
       /\b(?:write|save)\s+(?:(?:the|your|my|an?)\s+)?(?:answer|reply|response|summary|results?)\s+(?:to|into|in)\s+$/i.test(left);
-    if(replyFile){
+    if(indirect.has(i))continue;
+    if(indirect.has(i+1)){
+      following={check:'changed'};
+    }else if(replyFile){
       following={check:'changed'};
     }else if(value){
       following={check:'contains',expected:value.slice(1).find(Boolean)};

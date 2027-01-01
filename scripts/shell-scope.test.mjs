@@ -24,7 +24,8 @@ fs.mkdirSync(root);
 fs.mkdirSync(path.join(tmp,'data'));
 const {shellScope,pythonSummary}=await local('shellScope');
 const {createInvestigation,changePaths}=await local('agentInvestigation');
-const {planFailureReason}=await local('agentPlan');
+const {planFailureReason,createPlanWatch}=await local('agentPlan');
+const {workspacePage}=await local('workspace');
 const {toolNeedsApproval,executeAgentTool:execute}=await local('agent');
 const {trackChecks,explicitFileGoals,resultFailed,editRequest,taskScope}=await local('agentResults');
 const {recordWork,missingTestRecord}=await local('agentWorkRecord');
@@ -92,11 +93,11 @@ test('Permission and restricted-profile gates are independent of classification'
   }
   await assert.rejects(execute(shell,{command:'Get-Location'},root,guard(),{restricted:true}),/Read-only/);
 });
-function setup(persistent,signal=guard(),goal='코드 오류 수정 후 결과 검증'){
+function setup(persistent,signal=guard(),goal='코드 오류 수정 후 결과 검증',options={}){
   const dir=fs.mkdtempSync(path.join(root,'work-')),work={workspace:dir,requestedChange:true};
   const observed=new Map(),readCache=new Map(),reviews=[];
   const inquiry=createInvestigation({work,root:dir,roots:[dir],signal,readCache,observed,persistent,goal,
-    review:async data=>{reviews.push(data);return null}});
+    review:async data=>{reviews.push(data);return null},...options});
   const plan={steps:[{title:'진단',status:'in_progress'}]};
   const ctx={inquiry,planState:{plan},observedFiles:observed,readCache,permissionMode:'full-auto',
     checkpointRecorder:createTurnCheckpointRecorder(path.basename(dir),'trial','scope')};
@@ -107,6 +108,194 @@ function setup(persistent,signal=guard(),goal='코드 오류 수정 후 결과 �
   const report=(targets,sources)=>{inquiry.begin();return inquiry.analyze({targets,sources,cause:'입력 파일에서 값이 변경됨',impact:'설정 소비자가 읽는 범위',verification:'출력과 새 값이 일치하는지 재검사'},plan)};
   const check=async args=>inquiry.before(shell,args,changePaths(shell,args),plan);
   return {dir,work,signal,inquiry,ctx,read,report,check,reviews};
+}
+test('Only unambiguous native checks can inherit a literal prelude and exit status',()=>{
+  for(const command of [
+    "Get-Item -LiteralPath 'dir a/main.mjs'; node --check 'dir a/main.mjs'; exit $LASTEXITCODE",
+    "$ErrorActionPreference = 'Stop'; node --check 'dir a/main.mjs' 2>&1; exit $LASTEXITCODE",
+    "cd 'dir a'; Get-FileHash main.mjs; node --check main.mjs"
+  ]){
+    const spec=scope(command,{track_paths:['dir a/main.mjs']});
+    assert.equal(spec.kind,'syntax',command);
+    assert.deepEqual(spec.inputs,[path.join('dir a','main.mjs')]);
+    assert.deepEqual(spec.targets,[]);
+  }
+  for(const cmd of ['Get-Item $file; node --check a.js',"Get-Item a; node app.js",
+    'Get-Item a; node --test t.mjs','node --check a.js; node --check b.js',
+    "Get-Item a -ErrorAction Continue; node --check a.js","Get-Item 'a; b'; node --check a.js",
+    'node --check a.js 2>&1; Set-Content a.js bad', 'node --check a.js 2>&1; exit 0',
+    "$ErrorActionPreference='Continue'; node --check a.js",'Get-Item a; node --check a.js > bad.txt'])
+    assert.equal(scope(cmd).kind,'unknown',cmd);
+});
+test('Korean result descriptions and comparisons preserve explicit values and launch requirements',()=>{
+  assert.equal(explicitFileGoals('copy.mjs도 새로 만들고 변경한 선언 한 줄을 저장해.')[0].check,'changed');
+  assert.equal(explicitFileGoals('copy.txt에 "새로"라고 저장해.')[0].expected,'새로');
+  const runtime=goal=>buildRequirements([goal],'',taskScope([goal]),explicitFileGoals(goal),editRequest(goal)).contract.runtime;
+  assert.equal(runtime('module.mjs의 경로를 읽고 문법과 실제 실행 검증을 구분해.'),false);
+  assert.equal(runtime('module.mjs를 실행하고 구문과 실제 실행 검증을 구분해.'),true);
+  assert.equal(runtime('프로그램을 실행해.'),true);
+});
+test('Indirect assignments bind the destination and require the cited source',()=>{
+  for(const instruction of ['기준표에 적힌 승인 값으로 수정해','기준표에서 확인한 가격에 맞춰 변경해']){
+    const goal='src/total.py의 unit_price만 '+instruction.replace('기준표','doc/limits.txt');
+    assert.deepEqual(explicitFileGoals(goal),[{path:'src/total.py',check:'changed'}]);
+    assert.deepEqual(taskScope([goal]).requiredReads,['doc/limits.txt']);
+  }
+  assert.deepEqual(explicitFileGoals('one.txt를 읽고 two.txt에 "value"라고 저장해.'),[{path:'two.txt',check:'contains',expected:'value'}]);
+  assert.equal(explicitFileGoals('a.js를 b.txt에 적힌 값으로 수정하지 마.').length,0);
+});
+test('A distinct plan gap or a supplied observation does not force another redundant read',()=>{
+  const watch=createPlanWatch();
+  const reject=(planReason,autoEvidence)=>watch.observe({name:'update_plan',status:'error',meta:{planRejected:true,planIssue:'evidence',planReason,autoEvidence}});
+  reject('missingScope');
+  reject('missingRead');
+  assert.equal(watch.takeInspection(),false);
+  watch.observe({name:'read_file',status:'done'});
+  reject('missingRead');
+  assert.equal(watch.takeInspection(),true);
+  reject('missingRead',1);
+  assert.equal(watch.takeInspection(),false);
+  watch.observe({name:'update_plan',status:'done'});
+  assert.equal(watch.evidenceGap,false);
+});
+for(const persistent of [false,true]){
+  const mode=persistent?'Persistent':'일반';
+  const file='lib/metrics.py',caller='lib/service.py';
+  const report={targets:[file],sources:[file],cause:'metrics rate has old value',impact:'rate changes revenue',verification:'compare saved rate to expected value'};
+  const submit=(x,args={})=>execute('update_plan',{investigation:report,summary:'진단',...args},x.dir,x.signal,x.ctx);
+  const edit=x=>x.inquiry.before('edit_file',{path:file},[file],x.ctx.planState.plan);
+  const search=async (x,args={path:'.',pattern:'metrics'})=>{
+    const result=await execute('grep_search',args,x.dir,x.signal,x.ctx);
+    x.inquiry.observe({name:'grep_search',status:'done',args,...result},!result.meta.noEvidence);
+    return result.meta;
+  };
+  test(mode+' · binary assets excluded from a complete text search do not lock edits',async()=>{
+    const x=setup(persistent);
+    put(x.dir,file,'# metrics\nrate = 1\n');
+    for(let i=0;i<12;i++)put(x.dir,'assets/'+i+'.png',Buffer.from([137,80,78,71,0]));
+    x.inquiry.begin();
+    await x.read(file);
+    const result=await search(x);
+    assert.equal(result.binaryAssets,12);
+    assert.equal(result.scanned,1);
+    assert.equal(result.partial,false);
+    assert.equal((await submit(x)).meta.planRejected,true,'no same-round credit');
+    x.inquiry.begin();
+    assert.ok(!(await submit(x)).meta?.planRejected);
+    assert.equal(await edit(x),undefined);
+    if(persistent){
+      assert.equal(x.reviews.at(-1).searches[0].binaryAssets,12);
+      assert.equal(x.reviews.at(-1).searches[0].partial,false);
+    }
+    const args={path:file,old_text:'rate = 1',new_text:'rate = 2'};
+    const changed=await execute('edit_file',args,x.dir,x.signal,x.ctx);
+    x.inquiry.observe({name:'edit_file',args,status:'done',...changed},true);
+    assert.equal(fs.readFileSync(path.join(x.dir,file),'utf8'),'# metrics\nrate = 2\n');
+    const count=x.reviews.length;
+    x.inquiry.begin();
+    const progress=await submit(x);
+    assert.ok(!progress.meta?.planRejected,progress.output);
+    assert.equal(x.reviews.length,count);
+    assert.equal(x.inquiry.needsVerification,true);
+    await x.read(file);
+    assert.equal(x.inquiry.needsVerification,false);
+    put(x.dir,file,'# metrics\nrate = 3\n');
+    x.inquiry.begin();
+    assert.match((await submit(x)).output,/changed/i);
+    assert.ok(await edit(x));
+  });
+  test(mode+' · a binary-only, truncated, paged, source-skipping or target-only probe cannot prove impact',async()=>{
+    for(const which of ['binary','partial','offset','source','self']){
+      const x=setup(persistent);
+      put(x.dir,file,'# metrics\nmetrics = 1\n');
+      put(x.dir,'assets/b.png',Buffer.from([80,0,0]));
+      if(which==='source')put(x.dir,'utf16.py',Buffer.from([112,0,121,0]));
+      x.inquiry.begin();
+      await x.read(file);
+      await search(x,{path:which==='binary'?'assets':which==='self'?file:'.',pattern:'metrics',limit:which==='partial'?1:5,offset:which==='offset'?1:0});
+      x.inquiry.begin();
+      assert.match((await submit(x)).output,/Trace callers/,which);
+      assert.ok(await edit(x));
+    }
+  });
+  test(mode+' · omitted caller is bound by full hash and sent to review, stale caller is never reused',async()=>{
+    const x=setup(persistent);
+    put(x.dir,file,'rate = 1');
+    put(x.dir,caller,'from metrics import rate');
+    x.inquiry.begin();
+    await x.read(file);
+    await x.read(caller);
+    x.inquiry.begin();
+    const result=await submit(x);
+    assert.equal(result.meta.linkedReads,1);
+    if(persistent)assert.match(x.reviews.at(-1).sources.find(e=>e.path===caller).excerpt,/from metrics/);
+    put(x.dir,caller,'from archive import rate');
+    assert.match(await edit(x),/changed/);
+    assert.ok(await edit(x));
+  });
+  test(mode+' · changing one file before submission preserves independent, hash-checked reads',async()=>{
+    const x=setup(persistent);
+    put(x.dir,file,'rate = 1');
+    put(x.dir,caller,'from metrics import rate');
+    x.inquiry.begin();
+    await x.read(file);
+    await x.read(caller);
+    put(x.dir,file,'rate = 2');
+    const proposal=()=>x.report([file],[file,caller]);
+    assert.match(await proposal(),/Source changed/);
+    assert.equal(x.inquiry.view().files,1);
+    assert.ok(await edit(x));
+    x.inquiry.begin();
+    await x.read(file);
+    assert.equal(await proposal(),null);
+    assert.equal(await edit(x),undefined);
+  });
+  test(mode+' · mechanical recovery is observed once, keeps open work and grants no same-round change',async()=>{
+    const signal=guard();
+    const x=setup(persistent,signal,'코드 오류 수정',{discover:(root,kind,args)=>workspacePage(root,kind,args,signal)});
+    put(x.dir,file,'rate = 1');
+    put(x.dir,caller,'from metrics import rate');
+    x.ctx.planState={plan:null,requireInitial:true};
+    x.inquiry.begin();
+    await x.read(file);
+    x.inquiry.begin();
+    const steps=[{title:'조사',status:'in_progress'},{title:'수정'},{title:'검증'}];
+    const first=await submit(x,{steps});
+    assert.equal(first.meta.checklistUpdated,true,first.output);
+    assert.equal(first.meta.autoEvidence,1);
+    assert.equal(first.meta.planRejected,true);
+    assert.equal(x.ctx.planState.plan.steps.length,3);
+    assert.ok(await edit(x));
+    assert.equal((await submit(x)).meta.autoEvidence,undefined);
+    assert.ok(await edit(x));
+    x.inquiry.begin();
+    const second=await submit(x);
+    assert.ok(!second.meta?.planRejected,second.output);
+    assert.equal(await edit(x),undefined);
+    const other={...report,targets:['lib/build/output.py']};
+    const newTarget=await submit(x,{investigation:other});
+    assert.equal(newTarget.meta.autoEvidence,1);
+    assert.ok(await edit(x));
+    x.inquiry.begin();
+    assert.ok(!(await submit(x,{investigation:other})).meta?.planRejected);
+    assert.ok(await edit(x),'adding a destination did not authorize the previous file');
+  });
+  test(mode+' · a substantive independent veto cannot be bypassed by a progress or source reorder',async()=>{
+    let count=0;
+    const x=setup(persistent,guard(),'수정',{review:async()=>{count++;return 'actual caller behavior is unknown'}});
+    put(x.dir,file,'rate = 1');
+    put(x.dir,caller,'from metrics import rate');
+    x.inquiry.begin();
+    await x.read(file);
+    await x.read(caller);
+    for(const sources of [[file,caller],[caller,file]]){
+      x.inquiry.begin();
+      const r=await submit(x,{investigation:{...report,targets:[file,caller],sources}});
+      assert.match(r.output,/actual caller behavior/);
+      assert.ok(await edit(x));
+    }
+    assert.equal(count,1);
+  });
 }
 test('Only fixed plan failure categories reach usage metrics',()=>{
   for(const [reason,code] of [
