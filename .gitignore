@@ -44,6 +44,7 @@
 !/public/icon.svg
 !/public/manifest.json
 !/public/sw.js
+!/publish/
 
 node_modules/
 __pycache__/

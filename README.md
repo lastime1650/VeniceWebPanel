@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="#start">빠른 시작</a> ·
+  <a href="./publish/">VeniceWeb Publish</a> ·
   <a href="#plan-review">계획과 검증</a> ·
   <a href="#panel">실제 패널</a> ·
   <a href="#harness">하네스 기술</a> ·
@@ -22,6 +23,8 @@
 ---
 
 **VeniceWeb**은 브라우저에서 대화하며 로컬 프로젝트를 조사하고, 코드를 수정하고, 테스트 결과를 확인하는 작업 공간입니다. 대화 아래의 작업 계획에서 지금 무엇을 바꾸고 있는지, 어떤 근거로 완료를 판단했는지 확인할 수 있습니다.
+
+**[VeniceWeb Publish](./publish/README.md)**는 일반 대화와 에이전트 대화에 집중한 간결한 화면입니다. 같은 백엔드를 사용하며 별도 폴더와 포트 `4857`에서 실행합니다. 대화 기록과 API 키도 독립적으로 관리합니다.
 
 <a id="plan-review"></a>
 

@@ -1,0 +1,1 @@
+{"extends":"./tsconfig.json","include":["src/publish","src/publish/env.d.ts"]}

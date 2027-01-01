@@ -1,0 +1,65 @@
+/* The input remains a native range control. The painted thumb can glide between its stops. */
+@property --lo{syntax:'<color>';inherits:true;initial-value:#5676ff}
+@property --hi{syntax:'<color>';inherits:true;initial-value:#b5bcff}
+@property --end{syntax:'<color>';inherits:true;initial-value:#cb6cff}
+.think{position:relative;cursor:default}
+.think-trigger{height:35px;padding:0 10px;gap:6px;border-radius:18px;font-size:13px;font-weight:600;
+ background:color-mix(in srgb,var(--lo) 9%,var(--input));color:var(--ink)}
+.think-trigger i{width:7px;height:7px;margin-right:1px;border-radius:100%;background:linear-gradient(120deg,var(--lo),var(--end));box-shadow:0 0 0 3px color-mix(in srgb,var(--lo) 12%,transparent)}
+.think-trigger[aria-expanded=true],.think-trigger:not(:disabled):hover{background:color-mix(in srgb,var(--lo) 16%,var(--input))}
+.think-trigger .lucide{width:13px;height:13px}
+.think-body{position:absolute;bottom:calc(100% + 12px);right:-40px;width:min(300px,calc(100vw - 48px));z-index:5;isolation:isolate;
+ padding:12px 14px 13px;border-radius:23px;color:white;overflow:hidden;
+ background:radial-gradient(85% 88% at 18% 66%,color-mix(in srgb,var(--lo) 22%,transparent),transparent 90%),
+ radial-gradient(70% 85% at 92% 48%,color-mix(in srgb,var(--end) 19%,transparent),transparent 94%),#141621;
+ box-shadow:0 9px 26px #0a0a1833,0 2px 5px #08081b2b,inset 0 0 0 1px #ffffff21}
+.think-body::before{content:"";position:absolute;inset:0;z-index:-1;border-radius:inherit;
+ background:linear-gradient(120deg,var(--lo),transparent 38%,transparent 61%,var(--end));padding:1px;opacity:.68;
+ mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude;pointer-events:none}
+.think-model{display:flex;width:fit-content;flex-direction:column;gap:3px;margin:auto;padding:1px 9px;max-width:calc(100% - 48px);height:46px;color:#d5d6e4;font-size:12px;border-radius:11px}
+.think-model strong{display:block;font-size:17px;line-height:22px;letter-spacing:-.02em;color:var(--hi);text-shadow:0 0 13px color-mix(in srgb,var(--lo) 68%,transparent)}
+.think-model small{font-size:13px;font-weight:550;color:var(--hi)}
+.think-model>span{display:flex;align-items:center;max-width:100%}
+.think-model>span>span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.think-model .lucide{width:12px;height:12px;flex:none}
+.think-reset{position:absolute;right:10px;top:10px;width:32px;height:32px;color:#c1c3d3;border-radius:50%}
+.think-reset .lucide{width:16px;height:16px}
+.think-body .think-reset:not(:disabled):hover,.think-body .think-model:not(:disabled):hover{background:#ffffff14;color:white}
+.effort-wave{display:block;width:calc(100% + 28px);margin:-3px -14px -1px;height:65px;pointer-events:none}
+.think-adjust{display:flex;align-items:center;gap:15px;min-height:38px}
+.think-range{position:relative;flex:1;height:38px;display:flex;align-items:center}
+.track{position:relative;flex:1;margin:0 13px;height:11px;background:#ffffff21}
+.track::before,.track::after{content:'';position:absolute;top:0;height:100%;width:10px}
+.track::before{right:100%;border-radius:10px 0 0 10px;background:var(--lo)}
+.track::after{left:100%;background:#ffffff21;border-radius:0 10px 10px 0}
+.track .fill{width:var(--pos);height:100%;background:linear-gradient(90deg,var(--lo) 0%,var(--end) 81%,var(--hi));box-shadow:0 0 14px color-mix(in srgb,var(--lo) 75%,transparent);position:relative;overflow:hidden}
+.track>i{position:absolute;top:3px;width:5px;height:5px;border-radius:50%;background:#ffffff62;transform:translateX(-50%)}
+.track>i[data-past=true]{background:#fff;box-shadow:0 0 6px #ffffffa0}
+.knob{position:absolute;top:50%;left:var(--pos);translate:-50% -50%;width:25px;height:25px;z-index:1;border-radius:50%;
+ background:radial-gradient(circle at 38% 30%,white 21%,color-mix(in srgb,var(--hi) 43%,white) 64%,var(--hi));border:1px solid white;
+ box-shadow:0 0 0 4px color-mix(in srgb,var(--lo) 37%,transparent),0 0 19px var(--lo),0 2px 5px #0005}
+.knob i{position:absolute;inset:-2px;border-radius:50%}
+.think-range input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;z-index:2;cursor:grab;touch-action:none}
+.think-range input:active{cursor:grabbing}
+.think-range:has(input:focus-visible){outline:2px solid var(--hi);outline-offset:2px;border-radius:19px}
+.think-range:has(input:active) .knob{scale:1.14}
+.think-persist{width:35px;height:35px;border-radius:50%;background:#ffffff10;box-shadow:inset 0 0 0 1px #ffffff29;color:#fff}
+.think-body .think-persist:not(:disabled):hover{background:#ffffff25}
+.think-body .think-persist[aria-pressed=true],.think-body .think-persist[aria-pressed=true]:hover{background:linear-gradient(125deg,var(--hi),var(--end));color:#131427;box-shadow:0 0 14px color-mix(in srgb,var(--end) 55%,transparent),inset 0 0 0 1px #ffffff63}
+.think-persist .lucide{width:21px;height:21px;stroke-width:2.2}
+.no-range{color:#ddd;flex:1;text-align:center;font-size:13px}
+@media(max-width:370px){.think-trigger{padding:0 8px}.think-body{right:-39px}}
+@media(max-height:480px){.effort-wave{height:40px}.think-body{bottom:calc(100% + 5px);padding-block:6px}}
+@media(prefers-reduced-motion:no-preference){
+ .think{transition:--lo .32s,--hi .32s,--end .32s}
+ .track .fill,.knob{transition:width .27s var(--glide),left .27s var(--glide),scale .19s var(--glide)}
+ .think-range:has(input:active) :is(.knob,.fill){transition-duration:.115s}
+ .think-model strong{animation:tone-title .32s var(--glide)}
+ .think[data-active=true] .knob i{animation:ripple .5s ease-out}
+ .think[data-active=true]:not([data-level=none]) .fill:after{content:'';position:absolute;inset:0;background:linear-gradient(105deg,transparent 20%,#fff9 50%,transparent 80%);animation:glint 2.5s ease-in-out infinite}
+ .think[data-level=max] .fill:after{animation-duration:1.65s}
+ @keyframes tone-title{from{opacity:.28;transform:translateY(4px) scale(.94)}}
+ @keyframes ripple{from{box-shadow:0 0 0 1px var(--hi);opacity:.77}to{box-shadow:0 0 0 12px var(--hi);opacity:0}}
+ @keyframes glint{0%{transform:translateX(-105%)}63%,100%{transform:translateX(110%)}}
+}
+@media(forced-colors:active){.track{opacity:0}.think-range input{opacity:1}.effort-wave{visibility:hidden}}

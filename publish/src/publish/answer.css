@@ -1,0 +1,40 @@
+.theirs .activity{margin:0 0 12px;max-width:100%;color:var(--muted)}
+.activity>summary{width:fit-content;padding:2px 9px 2px 5px;max-width:100%;border-radius:10px;background:var(--soft);font-size:12.5px;line-height:1.45;color:color-mix(in srgb,var(--ink) 64%,var(--muted))}
+.activity>summary:hover{background:var(--hover)}
+.activity>summary span{font-size:12px;color:var(--muted);margin-left:5px}
+.activity>summary .lucide{width:15px;height:15px}
+.activity.waiting>summary{color:light-dark(#a6410e,#ffb180);background:color-mix(in srgb,#ee792d 13%,var(--bg))}
+.activity-inner{margin:9px 0 16px 8px;padding:4px 0 4px 14px;border-left:1px solid var(--stroke)}
+.activity-inner .reason b,.activity-inner .plan b{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:600}
+.activity-inner .detail{border:none;padding:3px 6px 4px 0;margin:0 0 7px;font-size:13px;line-height:1.68;color:color-mix(in srgb,var(--ink) 70%,var(--muted))}
+.activity-inner .tool summary{word-break:break-word}
+.activity-inner .tool .decisions{flex-wrap:wrap}
+.activity-inner .plan{margin:10px 0 2px}
+.activity-inner .approval{background:var(--soft);color:var(--ink)}
+.theirs .prose+.prose{margin-top:1em}
+.prose sup{line-height:0;white-space:normal}
+.prose sup a{display:inline-block;vertical-align:baseline;margin:0 2px;min-width:17px;padding:0 4px;line-height:17px;font-size:11px;font-weight:600;text-align:center;color:light-dark(#375888,#b4ccf3);background:light-dark(#edf2f9,#344154);border-radius:6px;text-decoration:none}
+.prose sup a:hover{box-shadow:0 0 0 1px currentColor}
+.prose .katex-display{overflow:auto;padding:4px 0}
+.prose [data-block=yes]{display:block;max-width:100%;overflow:auto}
+.prose .katex{font-size:1.08em}
+.prose li:has(>p){margin-block:.5em}
+.prose pre,.prose table{tab-size:4}
+.source-list{margin:19px 0 8px;border-top:1px solid var(--line);padding-top:12px}
+.source-label{display:flex;align-items:center;gap:6px;min-height:26px;margin-bottom:7px;font-size:12.5px;color:var(--muted)}
+.source-label .lucide,.source-grid .lucide{width:15px;height:15px}
+.source-label button{margin-left:auto;font-size:12px;padding:2px 6px;gap:3px}
+.source-label button[aria-expanded=true] svg{transform:rotate(180deg)}
+.source-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:7px}
+.source-grid a{display:flex;align-items:center;gap:10px;padding:10px 12px;color:var(--ink);text-decoration:none;border:1px solid var(--line);border-radius:14px;min-width:0;line-height:1.5}
+.source-grid a:hover,.source-grid a:focus-visible{background:var(--soft);border-color:var(--stroke)}
+.source-grid a>span{min-width:22px;text-align:center;border-radius:7px;padding:2px;background:var(--soft);font-size:12px}
+.source-grid a>div{min-width:0;flex:1}
+.source-grid b,.source-grid small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:500;font-size:13px}
+.source-grid small,.source-grid svg{font-size:11.5px;color:var(--muted)}
+@media(prefers-reduced-motion:no-preference){
+ .activity-inner,.source-grid a{animation:lift .22s var(--glide)}
+ .theirs[data-live] .source-list{animation:floatIn .32s .15s var(--glide) both}
+ .source-grid a,.source-label svg,.activity>summary{transition:background-color .2s,transform .2s}
+ .source-grid a:hover svg{transform:translate(1px,-1px)}
+}
