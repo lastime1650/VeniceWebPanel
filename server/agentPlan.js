@@ -195,6 +195,25 @@ export function needsInitialPlan(text, {requestedChange,needsTests,fileGoals}) {
   return (verbs?.length||0)>=2 && /(?:하고|한\s*뒤|한\s*후|해서|고\s|다음|,|\n|\b(?:and|then|after|before)\b)/i.test(actions);
 }
 
+// Keep diagnosis after short-lived sessions expire. Only fixed categories
+// reach usage metrics, never model arguments, reviewer text or file paths.
+export function planFailureReason(meta={},output=''){
+  if(meta.interruptedByUser)return 'interrupted';
+  if(meta.planNotEvaluated||meta.stalledRepeat&&!meta.planRejected)return 'notEvaluated';
+  if(meta.planApprovalConflict)return 'approvalConflict';
+  if(/^Invalid update_plan\b/.test(output))return 'format';
+  if(!meta.planRejected)return 'callError';
+  const reason=String(output).replace(/^update_plan rejected: /,'');
+  if(/^Missing prior|^First read/.test(reason))return 'missingRead';
+  if(/^Trace callers/.test(reason))return 'missingImpact';
+  if(/^Inspect the destination|^Missing workspace/.test(reason))return 'missingScope';
+  if(/^Source (?:or dependency )?changed|^Dependency changed/.test(reason))return 'staleSource';
+  if(/^Review needs/.test(reason))return 'review';
+  if(/^no task action/.test(reason))return 'noWork';
+  if(/^before multi-step|^include the new instruction/.test(reason))return 'checklist';
+  return meta.planIssue==='evidence'?'evidence':meta.planIssue==='verify'?'verify':'format';
+}
+
 export function createPlanWatch(saved) {
   const counters={actions:0,since:0,sinceSnapshot:0,...saved};
   // Keep rejection state separate from the reminder cadence. A rejected

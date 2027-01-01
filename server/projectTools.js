@@ -5,6 +5,8 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import {scopedPath} from './agentChecks.js';
 import {resolveWorkspaceTarget,runPowerShellCommand} from './workspace.js';
+import {getScriptingRuntimes} from './scriptingRuntimes.js';
+import {pythonSummary} from './shellScope.js';
 
 const file={type:'string',minLength:1};
 const files={type:'array',items:file,minItems:1,maxItems:64};
@@ -17,8 +19,8 @@ export const projectTools=[
       configs:{type:'array',items:file,minItems:1,maxItems:16},
       rules:{type:'array',maxItems:64,items:{type:'object',required:['from','disallow'],additionalProperties:false,properties:{from:file,disallow:file}}},
       offset:{type:'integer',minimum:0},limit:{type:'integer',minimum:1,maximum:100},changed:files}}}},
-  {type:'function',function:{name:'run_tests',description:'Provide exactly one non-empty array: tests (explicit test files) or changed (source paths to discover tests). Do not include the other key. Default runner node. Choose jest or vitest only if already installed in this workspace. Returns test counts, failures, locations and output. Executes workspace code with shell permissions. Use project_inspect for a read-only preview.',
-    parameters:{type:'object',additionalProperties:false,properties:{config,roots,changed:files,tests:files,runner:{type:'string',enum:['node','vitest','jest']},timeout_seconds:{type:'integer',minimum:5,maximum:180}}}}}
+  {type:'function',function:{name:'run_tests',description:'Execute with shell permissions. Use tests (explicit files) OR changed (JS/TS discovery). Default node; jest/vitest if installed. Python requires tests with .py files and runner unittest or installed pytest. Returns counts, failures and output.',
+    parameters:{type:'object',additionalProperties:false,properties:{config,roots,changed:files,tests:files,runner:{type:'string',enum:['node','vitest','jest','unittest','pytest']},timeout_seconds:{type:'integer',minimum:5,maximum:180}}}}}
 ];
 
 export async function inspectProject(root,args,signal){
@@ -90,8 +92,27 @@ export async function testSelection(root,args,signal){
   // directories with the same name as the workspace, and the worker checks.
   const relative=p=>resolveWorkspaceTarget([root],root,root,p).adjustedPath;
   const tests=args.tests?.map(relative), changed=args.changed?.map(relative);
-  const r=await analyzeProject(root,{...args,tests,changed,operation:'tests',path:changed?.[0]||tests?.[0]},signal);
   const runner=args.runner||'node';
+  if(runner==='unittest'||runner==='pytest'){
+    if(!tests?.length||tests.length>64||args.config)throw Error('Use tests with explicit Python filenames only. No config or changed selection.');
+    const entry=(await getScriptingRuntimes())?.python?.exe;
+    if(!entry||!path.isAbsolute(entry))throw Error('Python 3 unavailable. No test ran.');
+    const digest=createHash('sha256').update(JSON.stringify([runner,entry]));
+    const selected=[];
+    for(const p of tests){
+      signal?.throwIfAborted();
+      const f=scopedPath(root,p);
+      if(!/\.py$/i.test(f.relative)||/^[-@]/.test(f.relative)||/[\r\n\0:]/.test(f.relative)||!(await fs.stat(f.resolved)).isFile())
+        throw Error('Select Python test files inside the workspace.');
+      const name=f.relative.replaceAll('\\','/');
+      if(selected.includes(name))continue;
+      const hash=createHash('sha256').update(await fs.readFile(f.resolved,{signal})).digest('hex');
+      digest.update(JSON.stringify([name,hash]));
+      selected.push(name);
+    }
+    return {version:digest.digest('hex'),preview:{runner,tests:selected},entry,excluded:[]};
+  }
+  const r=await analyzeProject(root,{...args,tests,changed,operation:'tests',path:changed?.[0]||tests?.[0]},signal);
   const belongs=t=>t.runner===runner||Boolean(args.tests&&t.runner==='unknown');
   const selected=r.items.filter(belongs).map(t=>t.path);
   if(args.tests&&r.items.some(t=>!belongs(t)))throw Error('Explicit tests require a matching runner. Split mixed suites.');
@@ -133,14 +154,17 @@ export async function runTests(root,args,ctx,signal){
   const quote=s=>"'"+s.replaceAll("'","''")+"'";
   const paths=selection.preview.tests.map(f=>quote(scopedPath(root,f).resolved));
   const {runner}=selection.preview;
+  const python=runner==='unittest'||runner==='pytest';
   const flags=runner==='node'?'--test --test-concurrency=1 --test-reporter=tap --':
     quote(selection.entry)+(runner==='jest'?' --runInBand --json --runTestsByPath':' run --reporter=json');
-  const command='$env:NODE_TEST_CONTEXT=$null\n& '+quote(process.execPath)+' '+flags+' '+paths.join(' ')+'\nexit $LASTEXITCODE';
+  const command=python?'& '+quote(selection.entry)+' -B -m '+(runner==='pytest'?'pytest -p no:cacheprovider --':'unittest')+' '+
+    selection.preview.tests.map(quote).join(' ')+'\nexit $LASTEXITCODE':
+    '$env:NODE_TEST_CONTEXT=$null\n& '+quote(process.execPath)+' '+flags+' '+paths.join(' ')+'\nexit $LASTEXITCODE';
   if(command.length>11200)throw Error('Test command exceeds the Windows process limit. Split the selection.');
   const result=await runPowerShellCommand(command,root,{timeoutMs:(args.timeout_seconds||120)*1000,signal,retainOutput:true});
   const {stdout,stderr}=result.retained||result;
   const output=result.stdout+'\n'+result.stderr;
-  const suite=runner!=='node'?suiteResults(stdout,stderr):undefined;
+  const suite=python?pythonSummary(runner,stdout,stderr):runner!=='node'?suiteResults(stdout,stderr):undefined;
   const totals=suite?.totals||Object.fromEntries([...output.matchAll(/^# (tests|pass|fail|cancelled|skipped|todo) (\d+)/gm)].map(m=>[m[1],Number(m[2])]));
   const errors=suite?.errors||output.split(/\r?\n/).filter(line=>/^\s*not ok\b|^\s*(location|error|expected|actual|operator|code):|\b(?:Error|TypeError|SyntaxError|ReferenceError):|:\d+:\d+\)?$/.test(line)).slice(0,40).map(l=>l.trim().replaceAll(root+path.sep,'').slice(0,320));
   const passed=(runner==='node'||suite?.ok===true)&&result.exitCode===0&&!result.timedOut&&totals.pass>0&&totals.fail===0&&!totals.cancelled;

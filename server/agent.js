@@ -136,8 +136,9 @@ import {
   foldPoint, recoveryPrompt, RECOVERY_ACTION, callKey, PERSISTENT_NETWORK_LIMIT, PERSISTENT_REVIEW_LIMIT, BLOCKED_ROUNDS, isTextResult, shrinkNewestResult,
 } from './agentContinuation.js';
 import {changePaths,createInvestigation,investigateFirst,investigationSchema} from './agentInvestigation.js';
+import {shellScope,pythonSummary} from './shellScope.js';
 import { openJob } from './persistentStore.js';
-import { createPlanWatch, needsInitialPlan, provisionalPlan, workCall, planInspection, reconcileActiveSteps, reportsFailure, validationApproval, misstatesToolApproval, normalizePlanRows } from './agentPlan.js';
+import { createPlanWatch, needsInitialPlan, provisionalPlan, workCall, planInspection, reconcileActiveSteps, reportsFailure, validationApproval, misstatesToolApproval, normalizePlanRows, planFailureReason } from './agentPlan.js';
 import { recallTool, recallEvidence } from './persistentEvidence.js';
 import {
   countUsage, meter, limitsFor, continuity, diagnosis, evaluate, reviewInvestigation, planCheckLimit, recordResult, rememberStrategy,
@@ -360,12 +361,14 @@ export const AGENT_TOOLS = [
     type: 'function',
     function: {
       name: 'run_powershell',
-      description: 'Execute one PowerShell operation in the workspace. Separate checks into individual calls for independent exit codes. Do not combine tests, launch, file writes or optional lookups. Prefer code_inspect for syntax.',
+      description: 'PowerShell: separate checks, launch and writes. Prefer code_inspect for syntax and run_tests for suites. Read scripts first. File arguments to static checks are inputs, not edit targets. Use literal paths.',
       parameters: {
         type: 'object',
         properties: {
           command: { type: 'string', description: 'PowerShell command to execute.' },
-          track_paths: { type:'array', maxItems:64, items:{type:'string'}, description:'Workspace files expected to change. Only tracked paths can be rolled back. Include outputs of scripts or native commands.' },
+          track_paths: { type:'array', maxItems:64, items:{type:'string',minLength:1}, description:'Files to edit, relative to workspace root. Include writes in investigation.targets. No placeholder files.' },
+          input_paths: { type:'array', maxItems:64, items:{type:'string',minLength:1}, description:'Additional read dependencies. Never authorizes writes.' },
+          output_paths: { type:'array', maxItems:64, items:{type:'string',minLength:1}, description:'Generated files or logs. Include these in investigated targets.' },
           timeout_seconds: { type: 'integer', description: 'Timeout in seconds (default 60, max 180).' },
         },
         required: ['command'],
@@ -1996,7 +1999,7 @@ async function buildAgentSystemPromptParts(
       'Full Auto is active for this turn. Routine tools are preapproved within scope. Respect real denials, user limits and required decisions. Investigation, version checks and review still apply. Resolve validation gaps with tools, never ask for approval to fix them. Act once validated.'
     );
     if (!compact && has('project_inspect')) staticLines.push('JS/TS project_inspect traces transitive imports. References require path + name. For diagnostics use path or config(s). Only dependencies, architecture and tests accept roots. Cover all relevant importer/test folders, check cycles and project-defined boundaries, and resolve partial or excluded results.');
-    if (!compact && has('apply_edits', 'run_tests')) staticLines.push('Coordinate changes via apply_edits. Reread conflicts. Run related run_tests (Node or local Jest/Vitest), project checks and cross-project verification. On resume retain progress and open failures.');
+    if (!compact && has('apply_edits', 'run_tests')) staticLines.push('Coordinate changes via apply_edits. Reread conflicts. Run related run_tests (Node, local Jest/Vitest or explicit Python unittest/pytest files), project checks and cross-project verification. On resume retain progress and open failures.');
     staticLines.push('Batch independent lookups. Follow relevant references only. Changes execute sequentially. Wait for prerequisite results.');
     staticLines.push('Verify each requested file and rerun affected checks after its last edit. Declare track_paths for shell edits. Other effects lack automatic rollback. Use read_output for omitted ranges between head and tail.');
     staticLines.push(
@@ -2794,12 +2797,13 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
   if (spec && toolName !== 'update_plan') validateArgs(spec,args,toolName);
   const primaryWs = typeof workspaceCtx === 'string' ? workspaceCtx : workspaceCtx.primary;
   const allWs = typeof workspaceCtx === 'string' ? [workspaceCtx] : workspaceCtx.all;
+  const shell=toolName==='run_powershell'?shellScope(args):null;
   const scopedWrite=['write_file','edit_file','delete_file','init_agents_md','apply_edits','skill_save'].includes(toolName) ||
     (toolName==='browser_downloads'&&args.action==='copy_to_workspace') ||
-    (toolName==='run_powershell'&&(args.track_paths?.length||/\b(?:Set-Content|Add-Content|Out-File|Clear-Content)\b/i.test(args.command)));
+    (shell&&(shell.kind!=='lookup'||shell.watched.length>0));
   if (!runtimeCtx.writeLocked && scopedWrite) {
     if(runtimeCtx.restricted)throw Error('Read-only profile cannot change files.');
-    const lockRoot=resolveWorkspaceTarget(allWs,primaryWs,args.workspace,args.path||args.target_path||'.').workspaceRoot;
+    const lockRoot=resolveWorkspaceTarget(allWs,primaryWs,args.workspace,shell?'.':args.path||args.target_path||'.').workspaceRoot;
     return withWorkspaceWrite(toolName==='apply_edits'?primaryWs:lockRoot,async()=>{
       signal?.throwIfAborted();
       // Approval and queue waits can outlive the inspected version.
@@ -2811,7 +2815,7 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
   const resolveTarget = (p) => {
     const readAlias=['read_file','list_directory','search_files','grep_search'].includes(toolName);
     const target = resolveWorkspaceTarget(allWs, primaryWs, args.workspace, p,{readAlias});
-    if (target.readAlias || runtimeCtx.restricted || (toolName==='browser_downloads'&&args.action==='copy_to_workspace') || ['write_file','edit_file','delete_file','init_agents_md','skill_save'].includes(toolName)) {
+    if (target.readAlias || runtimeCtx.restricted || (toolName==='browser_downloads'&&args.action==='copy_to_workspace') || ['write_file','edit_file','delete_file','init_agents_md','skill_save','run_powershell','bg_start'].includes(toolName)) {
       if (!allWs.some(root => !path.relative(root, target.workspaceRoot))) {
         throw new Error('Read-only requests must stay in the active workspace.');
       }
@@ -2913,7 +2917,17 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       return compareArtifacts(primaryWs,args);
     }
     case 'code_inspect': {
-      return inspectCode(primaryWs,args,signal);
+      // This tool is primary-workspace only. Use the same read-only alias
+      // as read_file, retaining literal nested folders and scopedPath checks.
+      const {adjustedPath}=resolveWorkspaceTarget([primaryWs],primaryWs,undefined,args.path,{readAlias:allWs.length===1});
+      const result=await inspectCode(primaryWs,{...args,path:adjustedPath},signal);
+      const state=runtimeCtx.checkState;
+      if(result.meta?.diagnostics>0 && state?.contract?.reportSyntax && !state.requestedChange &&
+         !Object.keys(state.latestFiles||{}).length && !Object.keys(state.unresolved||{}).length){
+        result.meta.syntaxFinding=true;
+        result.meta.noEvidence=false;
+      }
+      return result;
     }
     case 'vault_read': {
       const source = await knowledgeVault.readIndexed(args.source_id);
@@ -3062,25 +3076,34 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
     case 'run_powershell': {
       const { workspaceRoot } = resolveTarget('.');
       const timeoutMs = Math.min(180, Math.max(5, Number(args.timeout_seconds) || 60)) * 1000;
-      const tracked=new Set(changePaths(toolName,args));
+      if(runtimeCtx.restricted)throw Error('Read-only profile cannot run shell commands.');
+      if(shell.issue)throw Error('Use one literal operation and destination. Separate checks, writes and launches.');
+      const tracked=shell.watched;
+      const inputKeys=new Set(shell.inputs.map(p=>fileKey(path.resolve(workspaceRoot,p))));
+      const unexpectedInputs=[];
       cpRecorder?.markShell();
       const watched=[],trackedChanges=[];
       let fileChanged=false;
-      if(cpRecorder)for(const p of tracked){
+      for(const p of tracked){
         const f=scopedPath(workspaceRoot,p);
         if((await fsp.stat(f.resolved).catch(()=>null))?.isDirectory())throw Error('track_paths must be files.');
-        const prior=await cpRecorder.captureBeforeMutation(workspaceRoot,f.relative,f.resolved,toolName,undefined,seenVersion);
+        const prior=cpRecorder?await cpRecorder.captureBeforeMutation(workspaceRoot,f.relative,f.resolved,toolName,undefined,seenVersion)
+          :await mutationManifest(workspaceRoot,f.resolved);
         checkReadVersion(runtimeCtx,f.resolved,prior.entries[0].hash);
         watched.push({file:f.resolved,hash:prior.entries[0].hash});
       }
+      // A failed directory change must not continue in the previous folder.
+      const command=(shell.cwd?"$ErrorActionPreference='Stop'\n":'')+args.command+
+        (shell.native&&!shell.exit?'\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }':'');
       let res;
-      try{res=await runPowerShellCommand(args.command,workspaceRoot,{timeoutMs,signal,retainOutput:true,suppressProgress:true})}
+      try{res=await runPowerShellCommand(command,workspaceRoot,{timeoutMs,signal,retainOutput:true,suppressProgress:true})}
       finally{for(const {file,hash} of watched){
         const after=(await mutationManifest(workspaceRoot,file)).entries[0].hash;
-        await cpRecorder.captureAfterMutation(file,after);
+        await cpRecorder?.captureAfterMutation(file,after);
         runtimeCtx.observedFiles?.set(fileKey(file),after);
         if(after!==hash){
           fileChanged=true;
+          if(inputKeys.has(fileKey(file)))unexpectedInputs.push(path.relative(workspaceRoot,file));
           if(after!=='directory')trackedChanges.push({path:path.relative(workspaceRoot,file).replaceAll('\\','/'),beforeHash:hash,sha256:after});
         }
       }}
@@ -3107,12 +3130,22 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
           }
         }
       }
+      const pythonTest=['unittest','pytest'].includes(shell.runner);
+      const summary=pythonTest?pythonSummary(shell.runner,(res.retained||res).stdout,(res.retained||res).stderr):null;
+      const shellFault=unexpectedInputs.length?'input-changed':pythonTest&&res.exitCode===0&&!summary?.ok?'no-passing-test':undefined;
       const parts = [`[CWD: ${workspaceRoot}] Exit code: ${res.exitCode}${res.timedOut ? ' (TIMED OUT)' : ''}`];
+      if(unexpectedInputs.length)parts.push('Unexpected change to read inputs: '+JSON.stringify(unexpectedInputs)+'. Inspect them before continuing. This did not verify them.');
+      if(shellFault==='no-passing-test')parts.push('No passing test was confirmed. Check skipped tests and the runner summary.');
       parts.push('[Rollback only covers tracked files: '+(watched.map(p=>path.relative(workspaceRoot,p.file)).join(', ')||'none')+']');
       if(reportedStages.length&&res.exitCode!==0)parts.push('[Reported sub-results are provisional. Confirm each required check separately. A process failure is not proof that every stage failed.]');
       const format=({stdout,stderr})=>[...parts,stdout.trim()?'STDOUT:\n'+stdout.trim():'',stderr.trim()?'STDERR:\n'+stderr.trim():''].filter(Boolean).join('\n\n');
       return { output: format(res), retained:res.retained?format(res.retained):undefined,
-        meta: { exitCode: res.exitCode, timedOut: res.timedOut, timeoutSeconds:timeoutMs/1000, workspace: workspaceRoot, fileChanged, trackedFiles:watched.length, trackedChanges, ...(reportedStages.length?{reportedStages}:{}), ...(reportedFailure?{reportedFailure}:{}) } };
+        meta: { exitCode: res.exitCode, timedOut: res.timedOut, timeoutSeconds:timeoutMs/1000, workspace: workspaceRoot, fileChanged, trackedFiles:watched.length, trackedChanges,
+          shellKind:shell.kind,shellFiles:shell.subjects,shellOutputs:shell.targets,
+          ...(shellFault?{shellFault,noEvidence:true,unexpectedInputs}:{}),
+          ...(shell.runner?{shellRunner:shell.runner,shellTestPassed:!shellFault&&!res.timedOut&&!fileChanged&&res.exitCode===0,
+            ...(summary?{shellTotals:summary.totals}:{})}:{}),
+          ...(reportedStages.length?{reportedStages}:{}), ...(reportedFailure?{reportedFailure}:{}) } };
     }
     case 'web_search': {
       const resp = await venicePostJson(
@@ -4103,7 +4136,7 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
         return { output: `update_plan rejected: ${result.error}\n${renderPlanForModel(planState.plan)}`, meta: { planRejected: true } };
       }
       if(planState.needsEvidence && !planState.workStarted && planIsFinished(result.plan) && !args.ready_for_approval)
-        return {output:'update_plan rejected: no task action has succeeded yet. Do the work before closing the plan.',meta:{planRejected:true}};
+        return {output:'update_plan rejected: no task action has succeeded yet. Do the work before closing the plan. Check the last tool result and resolve the missing observation before retrying.',meta:{planRejected:true,planIssue:'verify'}};
       let retainedInvestigation=false;
       if(inquiry&&args.investigation&&!args.clear){
         const closing=planIsFinished(result.plan)&&!result.plan?.readyForApproval
@@ -4150,18 +4183,26 @@ export async function executeAgentTool(toolName, args, workspaceCtx, signal, run
       runtimeCtx.sendEvent?.('plan_update', result.plan ? result.plan : { cleared: true });
       const rechecked=args.investigation&&inquiry?.recheckedSources;
       const cacheHit=args.investigation&&!retainedInvestigation&&inquiry?.reusedReview;
+      const scopeAdjusted=args.investigation&&!retainedInvestigation&&!args.clear&&inquiry?.scopeAdjusted;
+      const adjustment=scopeAdjusted?.diagnostics?'Verified diagnostic receipts for reporting only. No source read or write authority inferred. ':
+        scopeAdjusted?'Kept '+scopeAdjusted.inputs+' check subject(s) as read-only sources and '+scopeAdjusted.directories+' listed directory observation(s) separate from file reads. These observations grant no write access. ':'';
       const proceed=retainedInvestigation?'Verified scope unchanged. Kept the original investigation. Closing text did not grant new approval.\n':
         args.investigation&&inquiry&&!args.clear&&!args.ready_for_approval&&!planIsFinished(result.plan)
-        ? 'Investigation accepted. '+(rechecked?'Rechecked '+rechecked+' unchanged files. ':'')+'Proceed and verify.\n'
+        ? 'Investigation accepted. '+adjustment+(rechecked?'Rechecked '+rechecked+' unchanged files. ':'')+'Proceed and verify.\n'
         : inquiry?.needsDiagnosis && !args.ready_for_approval && result.plan && !planIsFinished(result.plan)
           ? 'Before changing state, recheck missing facts and submit a fresh investigation.\n':'';
       const contract=planState.contract;
+      const nextCheck=args.steps?.length&&!args.investigation&&!planIsFinished(result.plan)&&!planState.workStarted&&contract
+        ? contract.editing?'Before an edit investigation, trace each existing target (grep_search for its filename, project_inspect references or a read and cited caller/test). Filename listings alone cannot prove impact.':
+          contract.observation||contract.tests?'For checks without edits keep targets empty. Use only prior read_file paths as sources. Tool results are tracked separately. Omit investigation on routine progress and closure.':''
+        :'';
       const checklist=contract&&(args.steps?.length||args.investigation||args.deliverables?.length)
-        ? '\nCurrent requirements: '+JSON.stringify(requirementView(contract)):'';
+        ? '\nCurrent requirements: '+JSON.stringify(requirementView(contract))+(nextCheck?'\n'+nextCheck:''):'';
       return {
         output: `${result.note}\n${proceed}${renderPlanForModel(result.plan)}${checklist}`,
         retained: planProgressReceipt(result.plan,args,proceed),
-        ...(rechecked||normalized||cacheHit?{meta:{...(rechecked?{recheckedSources:rechecked}:{}),
+        ...(rechecked||normalized||cacheHit||scopeAdjusted?{meta:{...(rechecked?{recheckedSources:rechecked}:{}),
+          ...(scopeAdjusted?{scopeAdjusted}:{}),
           ...(cacheHit?{planCacheHit:true}:{}),...(normalized?{planNormalized:true}:{})}}:{}),
       };
     }
@@ -4337,7 +4378,7 @@ export async function runChatOrAgentStream({
       planState.contract=work.contract=built.contract;
       planState.planMode=planMode;
     }
-    Object.assign(work,scope,{requestedChange});
+    Object.assign(work,scope);
     if(!fileGoals.length && inputs.length && scope.protectedFiles.length) {
       const original=explicitFileGoals(taskText);
       if(original.length && original.every(g=>scope.protectedFiles.some(p=>!path.relative(path.resolve(primaryWorkspace,p),path.resolve(primaryWorkspace,g.path))))) {
@@ -4345,6 +4386,7 @@ export async function runChatOrAgentStream({
         actionAsked=false;
       }
     }
+    work.requestedChange=requestedChange;
     needsTests=scope.needTests;
     work.investigationGoals=fileGoals.map(g=>g.path);
     work.allowedFiles=scope.only&&fileGoals.length?fileGoals.map(g=>g.path):null;
@@ -4771,6 +4813,11 @@ export async function runChatOrAgentStream({
       if(good && (workCall(t.name)||t.name==='ask_user'))planState.workStarted=true;
       if(good&&planState.technicalGap&&workCall(t.name))delete planState.technicalGap;
       planWatch?.observe(t);
+      if(t.name==='update_plan'&&(t.status!=='done'||t.meta?.planRejected)){
+        const code=planFailureReason(t.meta,t.output);
+        const counts=metrics.planFailures||={};
+        counts[code]=(counts[code]||0)+1;
+      }
       metrics.toolCalls++;
       if (t.status === 'rejected') metrics.rejected++;
       else if (t.status !== 'done' || resultFailed(t.meta)) metrics.toolErrors++;
@@ -5887,7 +5934,7 @@ export async function runChatOrAgentStream({
         const prior=planState.plan;
         const closed=planIsFinished(prior);
         const changed=['write_file','edit_file','apply_edits','delete_file','init_agents_md'].includes(name) ||
-          (name==='run_powershell' && args.track_paths?.length>0);
+          (name==='run_powershell' && changePaths(name,args).length>0);
         const multi=batchWork>1 || planWatch.actions>0;
         if((!prior && (changed || multi)) || closed){
           restoredPlan=provisionalPlan(prior,name,args,reviewGoal,/[가-힣]/.test(taskText),!prior && multi);
@@ -6109,12 +6156,12 @@ export async function runChatOrAgentStream({
           const forbidden=targets?.find(f=>{
             if(!f||!work.allowedFiles)return false;
             const target=resolveWorkspaceTarget(activeWorkspaces,primaryWorkspace,parsedArgs.workspace,f);
-            const dest=path.resolve(target.workspaceRoot,target.adjustedPath);
+            const dest=path.resolve(target.workspaceRoot,toolName==='run_powershell'?f:target.adjustedPath);
             return !work.allowedFiles.some(p=>!path.relative(dest,path.resolve(primaryWorkspace,p)));
           }) || work.protectedFiles.find(p=>targets?.some(f=>{
             if(!f)return false;
             const target=resolveWorkspaceTarget(activeWorkspaces,primaryWorkspace,parsedArgs.workspace,f);
-            const dest=path.resolve(target.workspaceRoot,target.adjustedPath);
+            const dest=path.resolve(target.workspaceRoot,toolName==='run_powershell'?f:target.adjustedPath);
             const rel=path.relative(dest,path.resolve(primaryWorkspace,p));
             return !rel || (toolName==='delete_file' && !rel.startsWith('..') && !path.isAbsolute(rel));
           }));
@@ -6144,12 +6191,13 @@ export async function runChatOrAgentStream({
           try{reason=await inquiry.before(toolName,parsedArgs,targets,planState.plan)}
           catch(err){signal.throwIfAborted();reason=err.message}
           if(reason){
-            const output='Not executed. '+reason+(permissionMode==='full-auto'
+            const gap=toolName==='run_powershell'?inquiry.shellGap(parsedArgs,reason):null;
+            const output='Not executed. '+reason+(gap?.hint||'')+(permissionMode==='full-auto'
               ? ' Full Auto is active. This is a verification requirement, not a user permission request. Resolve the specific gap with available tools.':'');
-            const meta={investigationRequired:true,noEvidence:true};
+            const meta={investigationRequired:true,noEvidence:true,...gap?.meta};
             sendEvent('tool_result',{id:tc.id,name:toolName,status:'error',output,meta});
             reply(tc,output);
-            inquiry.block({lookup:toolName==='run_powershell'&&!targets.length&&!requestedChange&&!actionAsked&&!needsTests});
+            if(!gap)inquiry.block();
             onResult({id:tc.id,name:toolName,args:parsedArgs,status:'error',output,meta});
             continue;
           }
@@ -6355,6 +6403,8 @@ export async function runChatOrAgentStream({
               result.output+=' Same unresolved plan issue. Inspect the missing evidence or correct the checklist structure before retrying.';
           }
           const resultStatus = resultFailed(resultMeta) ? 'error' : 'done';
+          if(toolName==='update_plan'&&resultMeta.planRejected)
+            resultMeta.planReason=planFailureReason(resultMeta,result.output);
           if(questions.active && resultStatus==='done' && !resultMeta.noEvidence && !resultMeta.duplicateRead &&
               !['ask_user','tool_search','update_plan'].includes(toolName))lastPreparationStep=step;
           // The model-facing copy is sized to the context window and what is left of it.

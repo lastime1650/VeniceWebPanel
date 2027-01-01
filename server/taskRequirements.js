@@ -113,10 +113,14 @@ export function buildRequirements(requests,prior,scope,baseGoals,editing,priorSt
   for(const r of structured)goals.push({path:r.path,check:'fields'});
   const tests=scope.needTests;
   let runtime=false;
-  for(const line of requests.flatMap(requestSentences)){
+  for(const instruction of requests.flatMap(requestSentences)){
+    // Strip only the test invocation. Preserve any separate request to
+    // launch the application, even when it occurs in the same sentence.
+    const line=instruction.replace(/\.(?:py|[cm]?[jt]sx?)['"\x60]?(?:을|를)?\s*(?:unittest|pytest|vitest|jest|node\s+--test)(?:으)?로\s*(?:실행|검증|돌려)/gi,' ')
+      .replace(/\b(?:run|execute)\s+node\s+--test\b/gi,' ');
     if(/(?:프로그램|앱|서버|앱을|모듈|스크립트|바이너리|\.m?js|\.py|\.exe).{0,30}(?:실행|기동|띄워)|런타임\s*검증|\b(?:run|launch|start|execute)\s+(?:the\s+)?(?:app|program|server|module|script|binary|node\b)|\bruntime verification\b/i.test(line)&&
       !/(?:실행|기동)\s*(?:방법|여부)|how to |테스트|run_tests|\.test\./i.test(line)){
-      runtime=!/실행하지\s*(?:마|말)|실행\s*금지|do not run|don't run|never run/i.test(line);
+      runtime=!/실행(?:하거나\s*(?:편집|수정|변경))?하지\s*(?:마|말)|실행\s*금지|(?:do not|don't|never)\s+(?:run|execute|launch)\b/i.test(line);
     }
   }
   const diagnostic=/(?:타입\s*(?:검사|체크)|type.?check|tsc\b|project_inspect.{0,32}diagnostic)/i.test(text);
@@ -126,7 +130,13 @@ export function buildRequirements(requests,prior,scope,baseGoals,editing,priorSt
   const savedData=structured.length>0&&goals.every(g=>g.check==='fields')&&!runtime&&!tests&&!diagnostic&&!behavior;
   const observation=!editing&&/(?:읽|조회|확인|알려|보고|사실|조사|inspect|read|report|what|whether)/i.test(text);
   const strictAssertions=/(?:assert_state|해시|바이트|sha-?256|byte[s]?|checksum|\bhash\b|[a-f0-9]{64}|파일\s*크기|포함(?:돼|되|하|해)|들어\s*있|반드시\s*포함|문자열|공백까지|글자\s*그대로|문구|금지어|\b(?:contain|contains|literal|substring|verbatim|exact text|must include|not_contains)\b)/i.test(text);
-  const contract={structured,editing,observation,strictAssertions,diagnostic,tests,runtime,savedData,
+  // A request to locate syntax errors may have findings as its deliverable.
+  // A successful build, fix, test or verification still requires clean checks.
+  const reportSyntax=observation&&!runtime&&!tests&&!diagnostic&&!editing&&
+    /(?:구문|문법)\s*(?:오류|에러|문제|진단)|\b(?:syntax|parse)\s+(?:errors?|issues?|diagnostics?)\b/i.test(text)&&
+    /(?:알려|어디|이유|보고|찾아|있는지|\b(?:locate|report|identify|find|where|whether)\b)/i.test(text)&&
+    !/(?:오류|문제|에러)\s*(?:가\s*)?없|통과|성공|\b(?:error.free|passes?|clean|no errors?)\b/i.test(text);
+  const contract={structured,editing,observation,strictAssertions,diagnostic,tests,runtime,savedData,...(reportSyntax?{reportSyntax}:{}),
     namedConfig:/(?:tsconfig|jsconfig|타입스크립트\s*설정|(?:typescript|javascript)\s*config)/i.test(text),
     negativeConstraint:/없도록|없어야|없음을|남지|제거|삭제|금지|제외|나오지|들어가면|지워|않도록|없게|\b(?:not|never|without|remove|delete|exclude|forbid|absent|avoid)\b/i.test(text),
     restore:editing&&restore.test(text),protectedFiles:scope.protectedFiles,

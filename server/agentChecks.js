@@ -18,7 +18,7 @@ export const evidenceTools = [
     {path:pathParam,check:{type:'string',enum:checks},expected:{type:'string',description:'Literal non-empty text, SHA-256 hex, or decimal byte count.'}},['path','check']),
   tool('artifact_diff','Compare two local text artifacts, including exact hashes, sizes and a bounded unified diff. Does not edit files.',
     {before:pathParam,after:pathParam},['before','after']),
-  tool('code_inspect','Read-only syntax diagnostics for JS/TS, JSON and Python 3. No target code execution or output files. Symbols and references are JS/TS only.',
+  tool('code_inspect','Read-only syntax diagnostics for JS/TS, JSON, Python 3 and PowerShell. No target code execution or output files. Symbols and references are JS/TS only.',
     {path:pathParam,operation:{type:'string',enum:['symbols','references','diagnostics']},name:{type:'string'}},['path','operation']),
   tool('vault_read','Retrieve an indexed knowledge vault excerpt by source_id from vault_search. Check freshness and cite the line range.',
     {source_id:{type:'string'}},['source_id']),
@@ -168,17 +168,47 @@ async function parsePython(text,signal) {
   });
 }
 
+// Pass source only as data. Never interpolate the workspace file into
+// the executable command or dot-source it to obtain diagnostics.
+const parseScript=Buffer.from([
+  '[Console]::InputEncoding=[Text.UTF8Encoding]::new($false)',
+  '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)',
+  '$ErrorActionPreference="Stop"',
+  '$tokens=$null; $errors=$null',
+  '$null=[System.Management.Automation.Language.Parser]::ParseInput([Console]::In.ReadToEnd(),[ref]$tokens,[ref]$errors)',
+  '$rows=@($errors | Select-Object -First 51 | ForEach-Object { @{line=$_.Extent.StartLineNumber;column=$_.Extent.StartColumnNumber;message=$_.ErrorId} })',
+  'ConvertTo-Json -InputObject $rows -Compress',
+].join('\n'),'utf16le').toString('base64');
+async function parsePowerShell(text,signal){
+  const bin=process.platform==='win32'?path.join(process.env.SystemRoot,'System32/WindowsPowerShell/v1.0/powershell.exe'):'pwsh';
+  signal?.throwIfAborted();
+  return new Promise((resolve,reject)=>{
+    const child=execFile(bin,['-NoProfile','-NonInteractive','-EncodedCommand',parseScript],
+      {signal,timeout:15000,windowsHide:true,maxBuffer:65536},(err,out)=>{
+        if(err)return reject(Error('PowerShell syntax inspection did not finish.'));
+        try{
+          const rows=JSON.parse(out);
+          if(!Array.isArray(rows))throw Error();
+          resolve(rows);
+        }catch{reject(Error('Invalid PowerShell syntax result.'))}
+      });
+    child.stdin.on('error',reject);
+    child.stdin.end(text,'utf8');
+  });
+}
+
 export async function inspectCode(root,{path:file,operation,name},signal) {
-  if(operation==='diagnostics'&&/\.(?:json|pyw?)$/i.test(file)){
+  if(operation==='diagnostics'&&/\.(?:json|pyw?|ps[dm]?1)$/i.test(file)){
     const {text,info}=await textFile(root,file);
     let items=[];
     if(/\.json$/i.test(file)){
       try{JSON.parse(text)}catch{items=[{message:'Invalid JSON syntax.'}]}
-    }else items=await parsePython(text,signal);
-    return {output:JSON.stringify({...info,operation,scope:'single file',count:items.length,items,truncated:false}),
+    }else if(/\.ps[dm]?1$/i.test(file))items=await parsePowerShell(text,signal);
+    else items=await parsePython(text,signal);
+    return {output:JSON.stringify({...info,operation,scope:'single file',count:items.length,items:items.slice(0,50),truncated:items.length>50}),
       meta:{path:info.path,sha256:info.sha256,diagnostics:items.length,noEvidence:items.length>0}};
   }
-  if(!/\.[cm]?[jt]sx?$/i.test(file))throw new Error('Use JS/TS for symbols and references. Syntax diagnostics also support JSON and Python.');
+  if(!/\.[cm]?[jt]sx?$/i.test(file))throw new Error('Use JS/TS for symbols and references. Syntax diagnostics also support JSON, Python and PowerShell.');
   const {text,info}=await textFile(root,file);
   const ts=(await import('typescript')).default;
   const unit='sample'+path.extname(file).toLowerCase();

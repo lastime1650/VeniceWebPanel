@@ -9,7 +9,7 @@
     "dev:client": "vite",
     "build": "vite build",
     "test:chat": "node --test --test-force-exit scripts/chat-quality.test.mjs",
-    "test:agent": "node --test --test-force-exit --test-concurrency=1 scripts/agent-harness.test.mjs scripts/questions.test.mjs scripts/task-requirements.test.mjs",
+    "test:agent": "node --test --test-force-exit --test-concurrency=1 scripts/agent-harness.test.mjs scripts/questions.test.mjs scripts/task-requirements.test.mjs scripts/shell-scope.test.mjs",
     "start": "node server/index.js",
     "copy:assets": "node -e \"const fs=require('fs');for(const f of ['ort-wasm-simd-threaded.wasm','ort-wasm-simd-threaded.mjs'])fs.copyFileSync('node_modules/onnxruntime-web/dist/'+f,'public/ort/'+f);fs.mkdirSync('public/mediapipe',{recursive:true});for(const f of ['vision_wasm_internal.js','vision_wasm_internal.wasm'])fs.copyFileSync('node_modules/@mediapipe/tasks-vision/wasm/'+f,'public/mediapipe/'+f)\""
   },

@@ -23,7 +23,7 @@ fs.cpSync(src,path.join(tmp,'server'),{recursive:true,filter:f=>fs.statSync(f).i
 fs.writeFileSync(path.join(tmp,'package.json'),'{"type":"module"}');
 fs.mkdirSync(root);
 fs.mkdirSync(path.join(tmp,'data'));
-const {editRequest,taskScope,trackChecks,explicitFileGoals,createObservationIndex}=await local('agentResults');
+const {editRequest,actionRequest,taskScope,trackChecks,explicitFileGoals,createObservationIndex}=await local('agentResults');
 const {buildRequirements,planWaitKind,observeContractRead,requirementView,proposeChecks}=await local('taskRequirements');
 const {textFile,assertState}=await local('agentChecks');
 const {verifyFileGoals,reconcileProbes,checkEvidence,recordWork,workSummary,savedFieldReceipt}=await local('agentWorkRecord');
@@ -35,6 +35,59 @@ function goal(request,prior='',updates=[]){
   return {workspace:root,contract,goals,unresolved:{},...scope};
 }
 const save=(name,data)=>fs.writeFileSync(path.join(root,name),JSON.stringify(data));
+test('Chat delivery instructions cannot create a file-change requirement or a literal file goal',()=>{
+  for(const request of [
+    'lib/main.mjs를 수정하지 말고 구문 검사를 해. 답은 종료 코드와 검사 결과만 간결하게 작성해.',
+    '조사와 검증을 계획에 반영해. east.txt와 west.txt를 비교해. 채팅에 차이를 숫자로 적어줘.',
+    '파일을 검사해. 답변은 종료 코드만 작성해.',
+    'settings.json을 read_file로 읽고 결과를 써줘.',
+    '로그 파일을 확인해. 최종 응답은 한 문장으로 작성해줘.',
+    'foo.py를 읽어. 답변에 문제가 있는 줄과 이유를 짧게 써줘.',
+    'foo.py를 읽고 답변에 예시 코드를 작성해.',
+    '문서 파일을 보고 요약을 답변으로 작성해.',
+    'lib.py를 확인한 뒤 한 줄로 작성해.',
+    'settings.json에 있는 값을 확인한 뒤 답변을 적어줘.',
+    'readme.md의 내용을 요약해서 표로 작성해.',
+    'Read source.txt and write a short reply in chat.',
+    'Inspect foo.js. Write the answer as one sentence.',
+    'Read settings.json. Create a summary in this chat.',
+    'Read status.json. Write a sentence containing the count.'
+  ]){
+    assert.equal(editRequest(request),false,request);
+    assert.equal(actionRequest(request),false,request);
+    assert.equal(goal(request).contract.editing,false,request);
+    assert.deepEqual(explicitFileGoals(request),[],request);
+  }
+  assert.deepEqual(goal('settings.json을 read_file로 읽고 결과를 써줘.').contract.reads,['settings.json']);
+});
+test('Explicit destinations, edits, literals and separate test obligations survive chat formatting',()=>{
+  for(const request of ['답변을 out.txt에 작성해.', 'out.txt에 답변을 써줘.', 'out.txt로 요약을 써줘.',
+      'Read in.txt and write your answer to out.txt.', 'Write the summary into out.txt.',
+      'out.txt를 수정하고 답변은 간결하게 작성해.','답변은 간결하게 작성하고 out.txt를 수정해.']){
+    assert.equal(editRequest(request),true,request);
+    assert.deepEqual(explicitFileGoals(request),[{path:'out.txt',check:'changed'}],request);
+  }
+  for(const request of ['코드를 작성해.', '파일을 만들어줘.', '답변을 새 파일에 작성해.',
+      'Write an answer file.', 'Read in.md. Write the results to disk.', 'Write code for parsing the results.',
+      'Write the answer in a separate text file.', '요약 문서를 새로 작성해.'])
+    assert.equal(editRequest(request),true,request);
+  assert.equal(explicitFileGoals('out.txt에 "답변을 작성해"를 써줘.')[0].expected,'답변을 작성해');
+  const changed=goal('x.json의 retries만 5로 수정해. 답변은 결과만 작성해.');
+  assert.equal(changed.contract.editing,true);
+  assert.deepEqual(changed.goals,[{path:'x.json',check:'fields'}]);
+  const testRun=goal('one.test.mjs를 run_tests로 실행해. 파일 편집 금지. 답변은 통과 여부와 개수만 작성해.');
+  assert.equal(testRun.contract.editing,false);
+  assert.equal(testRun.contract.tests,true);
+  assert.deepEqual(testRun.requiredTests,['one.test.mjs']);
+});
+test('Reporting a syntax finding is distinct from fixing or demanding a clean check',()=>{
+  const question='filter.ps1의 구문 오류가 있는지 확인하고 문제가 있는 줄 번호와 이유를 알려줘. 답변은 한 문장으로 작성해.';
+  assert.equal(goal(question).contract.reportSyntax,true);
+  for(const more of [' 구문 오류가 없도록 고쳐줘.', ' 구문 검사 통과가 필수야.', ' filter.ps1을 수정해.'])
+    assert.ok(!goal(question+more).contract.reportSyntax,more);
+  assert.equal(goal('config.json을 읽고 답변을 작성해.','config.json의 retries를 5로 수정해.').contract.editing,false);
+  assert.equal(goal('config.json을 수정해.','',['최종 답변은 표로 작성해.']).contract.editing,true);
+});
 async function read(state,file,earlier=[],sessionId='unit'){
   const {info}=await textFile(root,file);
   await observeContractRead(state,info,{sessionId,earlier:earlier.map(content=>({content}))});

@@ -155,7 +155,7 @@ export function parseToolArguments(raw) {
 }
 
 export function resultFailed(meta = {}) {
-  return !!(meta.diagnostics>0 || meta.searchFailed || meta.timedOut || meta.aborted || meta.refused || meta.investigationRequired || meta.planRejected || meta.testPassed === false ||
+  return !!((meta.diagnostics>0&&!meta.syntaxFinding) || meta.shellFault || meta.searchFailed || meta.timedOut || meta.aborted || meta.refused || meta.investigationRequired || meta.planRejected || meta.testPassed === false ||
     meta.hooksPassed === false || meta.asserted === false || meta.fileVerified === false || meta.subagentFailed > 0 ||
     (meta.exitCode != null && meta.exitCode !== 0));
 }
@@ -240,14 +240,14 @@ export function trackChecks(failures,t,workspace='',work,sequence) {
         ['contains','not_contains','sha256','bytes'].includes(a.check))
       delete failures[assertionKey(path,{check:'exists'},root)];
   }
-  if(t.name==='code_inspect' && a.operation==='diagnostics')
+  if(t.name==='code_inspect' && a.operation==='diagnostics'&&!m.syntaxFinding)
     set('syntax:'+scoped(path),'code_inspect '+path);
   if(t.name==='run_tests'&&!m.invalidTestSelection){
     const targets=m.tests||a.tests||a.changed||[];
     if(!Array.isArray(targets))return;
     for(const f of targets)set('test:'+scoped(f),'run_tests '+f);
   }
-  if(t.name==='run_powershell' && (m.exitCode!=null||m.timedOut||m.aborted))set('cmd:'+scoped(a.command||''),m.timedOut?'PowerShell timeout':'PowerShell exit '+m.exitCode);
+  if(t.name==='run_powershell' && (m.exitCode!=null||m.timedOut||m.aborted))set('cmd:'+scoped(a.command||''),m.shellFault|| (m.timedOut?'PowerShell timeout':'PowerShell exit '+m.exitCode));
   trackShellChecks(work,failures,t,scoped,bad);
   if(t.name==='project_inspect'&&a.operation==='diagnostics'){
     const selection='ts:selector:'+scoped(path)+':';
@@ -298,15 +298,49 @@ function revisionRequest(line) {
   return REVISION.test(line)||DESIRED_STATE.test(line)||
     /(?:고쳐|바꿔|교체해|수정해)\s+(?!놓은|둔|봤|놓고|있는).{0,60}(?:검증|실행|확인|테스트|재검사|재시도)(?:해|하라|하세요|해줘|해라|해봐|해요|해\s*주세요)[.!]*$/.test(line);
 }
+// A file mentioned as an input does not make the delivery format a disk
+// operation. Neutralize only the composition verb, locally, for intent and
+// goal extraction. Keep the prompt, quoted payloads and other actions intact.
+const replyKo=/(?:^|[\s,(])(?:최종\s*)?(?:답변?|응답|회신|대답|채팅창?|메시지|요약(?:문)?|검사\s*결과|분석\s*결과|결과|종료\s*코드|설명|이유|차이(?:점)?)(?=$|[은는을를에만과와의도\s,:]|(?:으)?로)|(?:(?:한|두|세|\d+)\s*(?:문장|줄|문단)|[표글]|목록|문단|줄글|불릿)(?:으)?로\s*(?:만\s*)?$/u;
+const replyEn=/\b(?:answer|reply|response|summary|explanation|findings|results?|sentence|paragraph|in (?:this |the )?chat|as (?:a |one )?table)\b/i;
+const fileDestination=/(?:file|파일|문서|디스크|폴더|저장소|경로|스크립트|노트|리드미)(?:에(?!서|\s*(?:대한|있는|관한))|로|으로|안에)|\b(?:to|into|in|on|as|under)\s+(?:(?:an?|the|new|output|existing|this|that|separate|text|markdown)\s+)*(?:file|folder|directory|disk|document|repo|readme)\b/i;
+function deliveryNeutral(text){
+  let names,index=0;
+  return text.replace(/"[^"\n]*"|\x60[^\x60\n]*\x60|'[^'\n]+'|작성|적어|써|만들어|생성|\b(?:write|rewrite|create)\b/gi,(verb,i)=>{
+    if(/^["'\x60]/.test(verb))return verb;
+    const en=/^[a-z]/i.test(verb);
+    const context=en?text.slice(i+verb.length,i+verb.length+320).split(/(?:[;；\n]|[.!?]\s|\s+(?:then|and)\s+(?=write|edit|save|create|change|run|update)\b)/i)[0]
+      :text.slice(Math.max(0,i-320),i).split(/(?:[;；\n]|[.?!。]\s|말고|읽고|읽어서|확인하고|검사하고|(?:수정|변경|작성|저장)하고)/).at(-1);
+    if(!(en?replyEn:replyKo).test(context))return verb;
+    names??=requestFiles(text);
+    while(index<names.length&&names[index].end<=i)index++;
+    if(names[index]?.start<=i)return verb;
+    const subject=maskFilenames(context);
+    if(fileDestination.test(subject))return verb;
+    if(en){
+      if(/^\s*(?:an? |the )?(?:file|script|code|document|module)\b|\b(?:answer|reply|response|results?|summary)\s+(?:file|document|script)\b/i.test(subject))return verb;
+      return 'describe';
+    }
+    if(!/(?:채팅창?|답변|응답)(?:에|으로|로)/.test(subject)&&
+       /(?:파일|문서|스크립트|함수|모듈|보고서|(?<!종료\s)(?<!종료)코드|file)\s*(?:을|를|만)?\s*(?:(?:새로|다시|직접|따로)\s*)?$/i.test(subject))return verb;
+    return '서술';
+  });
+}
 export function editRequest(text) {
-  const t=String(text||'').trim();
+  const t=deliveryNeutral(String(text||'').trim());
   if(!FILE_NOUN.test(t))return false;
+  const toolContext=/(?:도구\s*(?:호출|인수|인자|파라미터)|\b(?:run_powershell|run_tests|track_paths|input_paths|output_paths|code_inspect)\b)/i.test(t);
   return maskFilenames(t).split(/(?:[.!?？]\s+|\n+|(?<=말고|하고)\s+(?!있)|\s+without\s+(?=changing|editing|touching))/i).some(part=>{
     // "ask_user 도구를 써서" requests a question, not a write to a file
     // mentioned elsewhere. Keep any real edit verb in the same sentence.
-    const line=part.trim().replace(/\bask_user\b(?:\s*도구)?(?:을|를)?\s*써(?:서|줘|주세요|봐)/gi,'ask_user로');
+    const line=part.trim().replace(/\bask_user\b(?:\s*도구)?(?:을|를)?\s*써(?:서|줘|주세요|봐)/gi,'ask_user로')
+      .replace(/((?:run_powershell|powershell|셸|터미널|콘솔)(?:에서|로)\s*(?:(?:이|해당|지정한|다음|위)\s*)?명령어?(?:을|를)?\s*)써/gi,'$1사용해');
     if(!line || NEGATED.test(line) || STATUS_QUESTION.test(line) ||
        /(?:어떻게|하는\s*(?:방법|법)|\bhow (?:to|do|can|should)\b)/i.test(line))return false;
+    // A directive to adapt a tool call is not a request for a disk mutation.
+    // Other clauses and any named edit subject still count independently.
+    if(toolContext&&!FILE_NOUN.test(line)&&!/(?:설정|내용|값|속성|함수|데이터|소스|저장|기록|구현|작성|삭제|생성)/.test(line)&&
+       /(?:도구\s*(?:호출|인자|인수|파라미터)|(?:입력|출력|읽기|쓰기)\s*(?:역할|인자|인수)|(?:track|input|output)_paths)(?:을|를|에|만)?\s*(?:맞게\s*)?(?:조정|변경|수정)해(?:줘|주세요|라)?[.!]*$/i.test(line))return false;
     if(KO_FILE_EDIT.test(line)||revisionRequest(line))return !/[?？]$/.test(line)||KO_REQUEST_QUESTION.test(line);
     if(/\bmust\s+contain\b/i.test(line)||/의\s*값[은는이가].+(?:이?어야|여야)/.test(line))return true;
     return EN_FILE_EDIT.test(line) && !/^(?:explain|describe|review|check|analy[sz]e|summari[sz]e)\b/i.test(line);
@@ -316,7 +350,8 @@ const WRITING = /(?:이메일|메일|편지|답장|초안|문장|문단|단락|�
 const TARGET = /(?:파일|폴더|코드|스크립트|프로젝트|저장소|레포|서버|빌드|패키지|데이터베이스|설정|버그|오류|에러|테스트|함수|클래스|모듈|컴포넌트|페이지|화면|버튼|엔드포인트|브랜치|커밋|[^\s]+\.[a-z0-9]{1,9}\b|\b(?:file|folder|code|script|project|repo|app|server|build|package|database|config|bug|error|test|function|class|module|component|page|button|endpoint|branch|commit|API|DB)s?\b)/i;
 export function actionRequest(text) {
   if(editRequest(text))return true;
-  const t = maskFilenames(String(text || '').trim()).slice(-1600);
+  const t = maskFilenames(deliveryNeutral(String(text || '').trim())).slice(-1600)
+    .replace(/(?:계획|플랜|체크리스트|update_plan)에\s*(?:반영|추가)해/gi,'계획에 기록');
   if (!t || NEGATED.test(t)) return false;
   if (WRITING.test(t) && !TARGET.test(t)) return false;
   const ko = KO_ACTION.exec(t);
@@ -461,7 +496,7 @@ export function taskScope(requests){
       for(let i=names.length-1;i>=0;i--){
         const m=names[i], p=pathOf(m);
         const right=line.slice(m.index+m[0].length,names[i+1]?.index).trim();
-        const direct=/^(?:파일\s*)?(?:을|를|만|의)?\s*(?:내용을?\s*)?(?:다시\s*)?(?:읽어|읽고|읽은|읽기)/.test(right) ||
+        const direct=/^(?:파일\s*)?(?:을|를|만|의)?\s*(?:내용을?\s*)?(?:다시\s*)?(?:read_file(?:으)?로\s*)?(?:읽어|읽고|읽은|읽기)/i.test(right) ||
           /\bread\s+$/i.test(line.slice(0,m.index));
         const source= /^(?:파일\s*)?(?:의\s*)?(?:내용|값|데이터)(?:을|를)?\s*(?:이어|합쳐|하이픈|붙여|결합|참고|기반|바탕)/.test(right);
         const pair=compare&&(compareAt<0||m.index<compareAt);
@@ -489,7 +524,8 @@ export function reportedDeletions(text){
   return files;
 }
 
-function fileGoalsInLine(line){
+function fileGoalsInLine(raw){
+  const line=deliveryNeutral(raw);
   const names=[...line.matchAll(FILE_TOKEN)].filter(m=>usable(pathOf(m)));
   const verbs=[];
   let start=0;
@@ -508,14 +544,21 @@ function fileGoalsInLine(line){
     const rest=right.replace(/^(?:파일\s*)?(?:의|을|를|만|은|는|에서|에)?\s*(?:(?:모두|전부|각각|둘\s*다)\s*)?/u,'').replace(/^내용만\s*/,'내용을 ')
       .replace(/^(?:읽고|읽은\s*뒤|확인한\s*뒤)\s*/,'');
     const replace=/^(?:안의\s+)?(?:["'\x60][^"'\x60]+["'\x60]|[\p{L}\p{N}_-]+)(?:을|를)\s*(.+)$/u.exec(rest);
-    const value=/^[\p{L}\p{N}_ -]{1,50}(?:인|값은)\s+([\p{L}\p{N}_-]+?)(?:으)?로\s*(?:수정|변경)/u.exec(rest)
-      ||/^["'\x60]?([\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*?)["'\x60]?\s*(?:라고|이라고|을|를)\s*(?:적어|써|저장)/u.exec(rest)||/^(?:값(?:을|은)?\s*)?(-?\d+\.\d+)\s*(?:으로|로)\s*(?:수정|변경|바꿔)/u.exec(rest)||KO_VALUE.exec(rest)||EN_VALUE.exec(rest)||EN_WRITE.exec(left)||KO_WRITE.exec(rest)||(replace&&KO_VALUE.exec(replace[1]));
-    const verb=/^(?:그|해당|선택한)\s*\S+(?:으로|로)\s*(?:수정|변경)/.exec(rest)?.[0]||/^(?:수정|변경|저장|편집)한\s*(?:뒤|후|다음)/.exec(rest)?.[0]||KO_EDIT.exec(rest)?.[1]||verbs[i]||/\b(fix|patch)\s+(?:the\s+)?(?:[\w-]+\s+){1,4}in\s+$/i.exec(left)?.[1];
+    // An unquoted adverb describes how to save a file, not its contents.
+    const fresh=/^(?:새로|새롭게|다시|따로|별도로)\s*(?:저장|생성|작성|만들|써|기록)/.test(rest);
+    const value=!fresh&&(/^[\p{L}\p{N}_ -]{1,50}(?:인|값은)\s+([\p{L}\p{N}_-]+?)(?:으)?로\s*(?:수정|변경)/u.exec(rest)
+      ||/^["'\x60]?([\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+)*?)["'\x60]?\s*(?:라고|이라고|을|를)\s*(?:적어|써|저장)/u.exec(rest)||/^(?:값(?:을|은)?\s*)?(-?\d+\.\d+)\s*(?:으로|로)\s*(?:수정|변경|바꿔)/u.exec(rest)||KO_VALUE.exec(rest)||EN_VALUE.exec(rest)||EN_WRITE.exec(left)||KO_WRITE.exec(rest)||(replace&&KO_VALUE.exec(replace[1])));
+    const verb=fresh?'저장':/^(?:그|해당|선택한)\s*\S+(?:으로|로)\s*(?:수정|변경)/.exec(rest)?.[0]||/^(?:수정|변경|저장|편집)한\s*(?:뒤|후|다음)/.exec(rest)?.[0]||KO_EDIT.exec(rest)?.[1]||verbs[i]||/\b(fix|patch)\s+(?:the\s+)?(?:[\w-]+\s+){1,4}in\s+$/i.exec(left)?.[1];
     const next=FILE_JOIN.test(right)?following:null;
     following=null;
     if(path.split('/').includes('..')||path.includes('://')||GOAL_NEGATION.test(right)||
       GOAL_NEGATION.test(left.split(/(?:말고|대신|아니라|,\s*)/).at(-1)))continue;
-    if(value){
+    // An unquoted "answer" is the deliverable, not required literal text.
+    const replyFile=/^(?:파일\s*)?(?:에|으로|로)\s*(?:(?:최종\s*)?(?:답변?|응답|결과|요약)(?:을|를|만)?\s*)?(?:작성|적어|써|저장)/u.test(right)||
+      /\b(?:write|save)\s+(?:(?:the|your|my|an?)\s+)?(?:answer|reply|response|summary|results?)\s+(?:to|into|in)\s+$/i.test(left);
+    if(replyFile){
+      following={check:'changed'};
+    }else if(value){
       following={check:'contains',expected:value.slice(1).find(Boolean)};
       // Replacing a file's contents is stricter than asking it to contain a word.
       if(/^(?:내용(?:을|은)?\s|(?:the\s+)?contents?\s+to\s)/i.test(rest))following.whole=true;

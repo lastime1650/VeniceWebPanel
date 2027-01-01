@@ -128,7 +128,8 @@ export async function reconcileProbes(state,signal){
 function updateTestProofs(state, t, workspace, good, edited) {
   const m=t.meta||{}, a=t.args||{};
   const suite=t.name==='run_tests' && typeof m.testPassed==='boolean';
-  const shell=t.name==='run_powershell' && m.exitCode!=null && testRunner(a.command||'',true);
+  const shell=t.name==='run_powershell' && m.exitCode!=null &&
+    (m.shellRunner||(!m.shellKind&&testRunner(a.command||'',true)));
   if(!workspace || (!suite && !shell && !(edited && state.testProofs)))return;
   const root=canonical(workspace);
   const versions={};
@@ -150,8 +151,9 @@ function updateTestProofs(state, t, workspace, good, edited) {
     }
   }else if(shell){
     // A command that also changed files cannot prove which bytes it tested.
-    record(callKey('shell-test',[root,a.command.trim()]),'PowerShell 테스트 '+shell,good && m.exitCode===0 && !edited,shell,
-      (state.requiredTests||[]).filter(test=>a.command.split(/[\s"']+/).some(t=>key(root,t)===key(root,test))));
+    record(callKey('shell-test',[root,a.command.trim()]),'PowerShell 테스트 '+shell,
+      good && m.exitCode===0 && !edited && m.shellTestPassed!==false && !m.noEvidence,shell,
+      m.shellFiles??(state.requiredTests||[]).filter(test=>a.command.split(/[\s"']+/).some(t=>key(root,t)===key(root,test))));
   }
   const open=state.unresolved ||= {};
   const entries=Object.entries(proofs);
@@ -332,6 +334,7 @@ export function recordWork(state,t,id,good){
   updateTestProofs(state,t,workspace,good,edited);
   if(edited)delete state.runtimeProof;
   if(state.contract?.runtime&&good&&t.name==='run_powershell'&&m.exitCode===0&&
+     !m.shellRunner&&!['syntax','test','check','lookup','build'].includes(m.shellKind)&&
      !m.noEvidence&&!m.timedOut&&!m.aborted&&workspace&&canonical(workspace)===canonical(state.workspace)&&
      /(?:^|[\n;|])\s*(?:&\s*)?(?:start-process\b|(?:node|py|python3?|deno|bun|java|dotnet|go|ruby|php|tsx|pwsh|powershell|cmd)\s+(?!--?(?:version|help|check)\b)|(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:dev|start|serve)\b|["']?(?:\.{0,2}[\\/]|[a-z]:[\\/])[^;\n]+\.(?:exe|ps1|cmd|bat)\b)/i.test(t.args?.command||'')){
     state.runtimeProof={id};

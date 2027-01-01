@@ -6,7 +6,8 @@ import {createHash} from 'node:crypto';
 import {scopedPath} from './agentChecks.js';
 import {resolveWorkspaceTarget} from './workspace.js';
 import {fileKey} from './workspaceWrites.js';
-import {assertionKey} from './agentResults.js';
+import {assertionKey,requestFiles} from './agentResults.js';
+import {shellScope,isCheck} from './shellScope.js';
 
 const paths={type:'array',items:{type:'string',minLength:1}};
 export const investigationSchema={
@@ -14,8 +15,8 @@ export const investigationSchema={
   description:'After inspection, before changing code. Give public findings, not private reasoning. List existing and new targets, and actually read sources including existing targets.',
   required:['targets','sources','cause','impact','verification'],
   properties:{
-    targets:{...paths,description:'Files to change. Use workspace relative paths, or absolute paths for secondary workspaces.'},
-    sources:{...paths,description:'Files read with read_file. Include the caller, test or configuration supporting the diagnosis.'},
+    targets:{...paths,description:'Only actual writes. Use [] for inspection, syntax checks and tests without edits. Plain workspace-relative paths (absolute for secondary workspaces), no annotations.'},
+    sources:{...paths,description:'Exact file paths from earlier successful read_file results. Include inspected inputs, callers, tests and configuration. No directories, commands or comments.'},
     cause:{type:'string',description:'Observed symptom → entry point → responsible behavior, or design and integration point for new work.'},
     impact:{type:'string',description:'Affected callers, data, constraints and regression risks.'},
     verification:{type:'string',description:'Specific check and expected behavior.'},
@@ -26,8 +27,11 @@ export const investigateFirst=[
   'Investigation first, for every task. Identify intent, constraints, relevant scope and verification. Use supplied facts for self-contained questions. Inspect current state for lookups. Never claim unseen coverage.',
   'Before changes investigate the full relevant path. For defects inspect implementations, reproduce safely when possible, trace inputs → callers → failing behavior → consumers, check alternative causes, references, tests and limits. For new work inspect destination, conventions and integration. Resolve material gaps via read-only discovery or authorized isolated diagnostics. Never probe by editing.',
   'Code, configuration, defects or complex changes require separate investigation, diagnosis, implementation and verification milestones. Read all requested inputs and existing targets with read_file. Inspect related callers/tests and search references via grep_search or project_inspect. List the directory before creating code.',
+  'Register the initial checklist before discovery. Wait for inspection results before submitting investigation. For inspection or verification alone use targets:[] and cite read files in sources. Directories and tool checks are recorded separately. For edits trace each existing target with a specific reference search or a cited caller/test before submitting.',
   'After results submit update_plan with summary or steps and investigation:{targets,sources,cause,impact,verification}. Use actual paths and concise findings in the user’s language. Separate observations, hypotheses and planned checks. Never invent evidence. Once accepted, act within scope, then verify. Omit investigation on progress and completion unless the scope or diagnosis needs revision. Simple exact text assignments need no diagnosis. Use file tools. Never bypass investigation via commands or delegation.',
   'Use separate calls for independent checks, builds and launches. Prefer code_inspect diagnostics for syntax, run_tests for tests, assert_state for files. A command exit covers the whole invocation. Never infer individual success from printed markers. Keep planned checks distinct from observed results.',
+  'For PowerShell read explicit script and test inputs first. For launches include inspected scripts in investigation.sources. Declare extra inputs in input_paths. Use track_paths or output_paths only for actual writes and include those destinations in investigation.targets. Declare paths relative to workspace, even after cd. Reuse current reads.',
+  'Respect user tool and command restrictions in discovery and recovery too. When only a specific command is allowed, use only that command and permitted dedicated tools. Never add auxiliary shell probes. Verify saved text against the requested content and independent inputs. Do not guess sizes or hashes. Verify byte identity when required.',
   'On failure stop changes. Inspect the failed assumption and current version, revise and verify. After plan validation errors reuse valid evidence and inspect only gaps. Track corrections and recheck final behavior. Identify concrete blockers if inspection is impossible.',
 ].join('\n');
 
@@ -38,28 +42,7 @@ const control=/^(?:browser_(?:click|type|press_key|select|drag|upload|dialog|eva
 const views=/^(?:browser_(?:snapshot|read|screenshot)|desktop_(?:screenshot|windows)|mobile_(?:screen|info))$/;
 const inspecting=/^(?:list_directory|search_files|grep_search|project_inspect|code_inspect|read_file|artifact_diff|git_status)$/;
 const commandTool=name=>name==='run_powershell'||name==='bg_start';
-// A small positive grammar for inspection pipelines. Never evaluate a script
-// to classify it. Dynamic expressions, writes, redirection and unknown stages
-// still go through the ordinary change checks and shell permission handling.
-const reader=/^(?:Get-(?:Location|ChildItem|Content|Item|ItemProperty|Command|Process|FileHash|Date|Service)|Select-String|Test-Path|Resolve-Path|git\s+(?:status|diff|log|show|grep|ls-files)|rg)(?=\s|$)/i;
-const projection=/^(?:Select-Object|Sort-Object|Group-Object|Measure-Object|Select-String|Format-Table|Format-List|Out-String|ConvertFrom-Json|ConvertTo-Json)(?=\s|$)/i;
-const predicate=/^Where-Object\s+\{\s*\$_(?:\.[\w]+)+\s+-(?:eq|ne|gt|ge|lt|le|(?:not)?(?:match|like))\s+(?:'[^']*'|"[^"]*"|-?\d+(?:\.\d+)?|\$(?:true|false|null))\s*\}$/i;
-const checkCommand=/^(?:(?:node|npm|pnpm|python|python3|py)\s+--version|node\s+--test|(?:npm|pnpm|yarn)\s+(?:run\s+)?(?:test|check|lint|typecheck|build)(?::[\w-]+)?|pytest)(?=\s|$)/i;
-function diagnostic(command){
-  const cmd=String(command||'').trim()
-    .replace(/^\$ProgressPreference\s*=\s*(?:'SilentlyContinue'|"SilentlyContinue")\s*;\s*/i,'')
-    .replace(/\|[ \t]*\r?\n[ \t]*/g,'|');
-  if(!cmd||/[\r\n;&><()@\x60#\u2018-\u201f]|--(?:output|exec|ext-diff|pre|open-files-in-pager|paginate|%)(?:\b|$)|-(?:PipelineVariable|pv)\b/i.test(cmd))return false;
-  const stages=cmd.split('|').map(s=>s.trim());
-  return stages.every((stage,i)=>{
-    // Only this fixed comparison may contain a script block or variable.
-    if(i&&predicate.test(stage)&&!/\$(?!_(?:\.|\b)|(?:true|false|null)\b)/i.test(stage))return true;
-    if(/[$\{\}]/.test(stage))return false;
-    // Prevent a quote from spanning a pipe and changing the parsed command.
-    if(/['"]/.test(stage.replace(/'[^']*'|"[^"]*"/g,'')))return false;
-    return i?projection.test(stage):reader.test(stage)||checkCommand.test(stage);
-  });
-}
+const diagnostic=a=>isCheck(shellScope(a).kind);
 const oneLine=s=>typeof s==='string'?s.replace(/\s+/g,' ').trim().slice(0,500):'';
 const unique=a=>[...new Set(a)];
 const pathList=a=>Array.isArray(a)?unique(a.filter(f=>typeof f==='string'&&f.trim())):[];
@@ -70,14 +53,7 @@ export function changePaths(name,a){
   if(name==='init_agents_md')return [a.filename||'AGENTS.md'];
   if(name==='browser_downloads'&&a.action==='copy_to_workspace')return [a.target_path||a.filename];
   if(name==='skill_save'&&a.scope!=='global')return ['skills/'+a.slug+'/SKILL.md'];
-  if(commandTool(name)){
-    const files=new Set(a.track_paths||[]);
-    for(const m of String(a.command||'').matchAll(/(?:^|[;\r\n|])\s*(?:Set-Content|Add-Content|Out-File|Clear-Content)\s+(?:-(?:LiteralPath|Path|FilePath)\s+)?(?:'([^']+)'|"([^"$]+)"|([.\w/-]+))(?=\s|;|$)/gi)){
-      const p=m[1]||m[2]||m[3];
-      if(p&&!/[*?]/.test(p)&&!p.startsWith('-'))files.add(p);
-    }
-    return [...files];
-  }
+  if(commandTool(name))return shellScope(a).targets;
   return [];
 }
 
@@ -137,20 +113,35 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
   for(const e of files.values())if(e.round>(s.after??-1))validFiles++;
   if(technical.test(goal))s.active=true;
   let text=goal;
-  const location=(f,workspace)=>{
-    const {workspaceRoot,adjustedPath}=resolveWorkspaceTarget(roots,root,workspace,f);
+  const location=(f,workspace,readAlias=false)=>{
+    const {workspaceRoot,adjustedPath}=resolveWorkspaceTarget(roots,root,workspace,f,{readAlias});
     if(!roots.some(r=>fileKey(r)===fileKey(workspaceRoot)))throw Error('Outside current workspaces.');
     const {resolved,relative}=scopedPath(workspaceRoot,adjustedPath||'.');
     return {key:fileKey(resolved),resolved,root:workspaceRoot,path:relative};
   };
+  const inputLocation=p=>location(p,undefined,true);
   const info=async f=>{
+    signal?.throwIfAborted();
     const st=await fs.stat(f.resolved).catch(e=>{if(e.code!=='ENOENT')throw e;return null});
+    signal?.throwIfAborted();
     if(!st)return null;
     if(st.isDirectory())return 'directory';
     if(!st.isFile())throw Error('Expected a regular file.');
     const digest=createHash('sha256');
     const handle=await fs.open(f.resolved,'r');
-    try{for await(const part of handle.createReadStream({signal,autoClose:false}))digest.update(part)}
+    // A signal already aborted during open() can make a newly created
+    // ReadStream emit an unhandled error before the async iterator attaches.
+    // Keep cancellation and close on this one promise, including empty files.
+    try{
+      const bytes=Buffer.allocUnsafe(Math.min(65536,Math.max(4096,st.size+1)));
+      signal?.throwIfAborted();
+      for(;;){
+        const {bytesRead}=await handle.read(bytes,0,bytes.length,null);
+        signal?.throwIfAborted();
+        if(!bytesRead)break;
+        digest.update(bytes.subarray(0,bytesRead));
+      }
+    }
     finally{await handle.close()}
     return digest.digest('hex');
   };
@@ -199,6 +190,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     if(clear){
       delete s.previous;
       delete s.blocked;
+      delete s.checkGap;
       // Steering invalidates the diagnosis, not the fact that a command
       // already ran. These receipts cannot satisfy a fresh verification.
       if(s.checks)s.checks=s.checks.map(c=>({...c,beforeSteering:true}));
@@ -265,15 +257,24 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     const observed=m.exitCode!=null||typeof m.testPassed==='boolean'||m.asserted!=null||
       (name==='code_inspect'||name==='project_inspect')&&a.operation==='diagnostics'&&(good||m.diagnostics!=null);
     if(!skipped&&!observed)return;
-    const check={name,round:s.round,outcome:skipped?'not_executed':good?'passed':'failed',
+    const check={name,round:s.round,outcome:skipped?'not_executed':good?(m.syntaxFinding?'finding':'passed'):'failed',
       ...(skipped?{}:{exitCode:m.exitCode,testPassed:m.testPassed,diagnostics:m.diagnostics,
         ...(name==='run_powershell' && Number.isFinite(m.timeoutSeconds) ? {timeout_seconds:m.timeoutSeconds} : {}),
         path:m.path||a.path,tests:m.tests?.slice(0,6)})};
+    if(skipped&&name==='run_powershell'&&m.investigationRequired&&m.shellKind){
+      // Distinguish a blocked prerequisite from a failed or completed test.
+      // Never provide a free-form model command as reviewer instructions.
+      check.scope=m.shellKind;
+      check.blockedBy=m.shellIssue;
+      if(m.shellIssue==='missing-investigation')check.requiresInvestigationFirst=true;
+    }
     // Stage annotations are untrusted hints only. A failed process stays
     // failed. Keep the actual outcomes even during a burst of blocked calls.
     if(!skipped){
       if(name==='run_powershell'){
-        check.scope='process';
+        check.scope=m.shellKind||'process';
+        if(m.shellRunner)check.runner=m.shellRunner;
+        if(m.shellTotals)check.totals=m.shellTotals;
         if(m.reportedStages?.length)check.reportedStages=m.reportedStages;
         if(m.reportedFailure)check.reportedFailure=m.reportedFailure;
         if(m.timedOut)check.timedOut=true;
@@ -319,8 +320,9 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
         // probe. analyze() rechecks every digest and trackChecks keeps the
         // failed check open until that check actually passes.
         const exploring=unchanged&&!s.decision&&!s.report&&!Object.keys(s.pending).length;
-        if(exploring&&name==='run_tests'&&m.testPassed===false&&m.totals?.fail>0&&
-           !m.timedOut&&!m.aborted&&!s.previous){
+        const reproduced=name==='run_tests'&&m.testPassed===false&&m.totals?.fail>0||
+          name==='run_powershell'&&m.shellKind==='test'&&m.exitCode>0&&m.shellTestPassed===false&&m.shellTotals?.fail>0;
+        if(exploring&&reproduced&&!m.timedOut&&!m.aborted&&!s.previous){
           const candidates=reproductionInputs();
           reset(failure);
           priorInputs=candidates;
@@ -341,8 +343,21 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       }
       return;
     }
-    if(s.blocked==='lookup'&&(inspecting.test(name)||name==='run_powershell'&&diagnostic(a.command)&&!m.fileChanged))
+    if(m.syntaxFinding)return; // A reported finding cannot clear a failed or pending validation.
+    if(s.blocked==='lookup'&&(inspecting.test(name)||name==='run_powershell'&&diagnostic(a)&&!m.fileChanged))
       delete s.blocked;
+    if(s.blocked==='check'&&!m.fileChanged){
+      const match=name==='run_powershell'&&m.exitCode===0&&s.checkGap?.id===shellId(a);
+      const resolved=name==='code_inspect'&&a.operation==='diagnostics'&&m.diagnostics===0&&s.checkGap?.kind==='syntax'
+        ?[m.path]:name==='run_tests'&&m.testPassed&&s.checkGap?.kind==='test'&&s.checkGap.runner===m.runner?m.tests:null;
+      if(resolved?.length&&s.checkGap.paths.length){
+        const done=new Set(resolved.map(p=>fileKey(path.resolve(m.workspace||root,p))));
+        s.checkGap.paths=s.checkGap.paths.filter(p=>!done.has(p));
+        if(!s.checkGap.paths.length)delete s.blocked;
+      }
+      if(match)delete s.blocked;
+      if(!s.blocked)delete s.checkGap;
+    }
     const round=s.round;
     if(s.reviewAfter!=null && round>s.reviewAfter &&
       (inspecting.test(name)||name==='run_tests'||name==='assert_state'||commandTool(name)&&m.exitCode===0))
@@ -381,7 +396,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       delete s.blocked;
       delete s.screens[name.split('_')[0]];
     }
-    if(m.fileChanged||m.trackedChanges?.length||name==='delete_file'||commandTool(name)&&!diagnostic(a.command)){
+    if(m.fileChanged||m.trackedChanges?.length||name==='delete_file'||commandTool(name)&&!diagnostic(a)){
       delete s.postChangeProbe;
       if(commandTool(name)&&!m.fileChanged&&s.decision)s.phase='implement';
       delete s.blocked;
@@ -404,8 +419,9 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
         (name==='code_inspect'||name==='project_inspect')&&a.operation==='diagnostics');
       const key=fileCheck?fileKey(path.resolve(m.workspace||root,verifiedPath)):null;
       const suite=name==='run_tests'&&m.testPassed||name==='project_inspect'&&!verifiedPath&&a.operation==='diagnostics'||
-        commandTool(name)&&diagnostic(a.command)&&checkCommand.test(String(a.command).trim())&&
-        !m.fileChanged&&/\b(test|pytest|lint|typecheck)\b/i.test(a.command);
+        name==='run_powershell'&&m.shellKind==='test'&&m.shellTestPassed&&!m.fileChanged;
+      if(name==='run_powershell'&&m.shellKind==='syntax'&&!m.fileChanged&&m.exitCode===0)
+        for(const p of m.shellFiles||[])delete s.pending[fileKey(path.resolve(m.workspace||root,p))];
       if(key)delete s.pending[key];
       if(suite)s.pending={};
       // A check that predates a user's correction cannot close the task.
@@ -421,17 +437,97 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
   }
 
   const instructions='Inspect current files with read_file and related callers/tests via grep_search or project_inspect. Wait for results, then use update_plan with summary and investigation:{targets:[paths to change],sources:[read paths],cause:"observed path or design",impact:"affected callers and risks",verification:"expected result and test"}.';
+  // For a syntax findings report the inspection itself can be the requested
+  // evidence. It cannot supply source text, a mandatory read or a change
+  // decision. Only full server receipts in this run carry the tool output.
+  async function diagnosticScope(report){
+    if(!work.contract?.reportSyntax||work.contract.editing||work.requestedChange!==false||
+       work.requiredReads?.length||work.requiredTests?.length||work.investigationGoals?.length||
+       s.failure||s.blocked||s.report||Object.keys(s.pending).length||
+       Object.keys(work.latestFiles||{}).length||Object.keys(work.unresolved||{}).length)return;
+    const names=new Set();
+    for(const f of requestFiles(text)){
+      try{names.add(inputLocation(f.path).key)}catch{return}
+    }
+    if(!names.size)return;
+    const cited=[...pathList(report.targets),...pathList(report.sources)];
+    if(cited.some(p=>!names.has(inputLocation(p).key)))return;
+    const checks=new Map();
+    for(const c of receipts){
+      if(c.name!=='code_inspect'||c.scope!=='syntax'||!c.path||c.beforeSteering||!relevant(c))continue;
+      const key=fileKey(path.resolve(root,c.path));
+      if(names.has(key))checks.set(key,c);
+    }
+    if(checks.size!==names.size)return;
+    const sources=[];
+    for(const [key,c] of checks){
+      if(!['passed','finding'].includes(c.outcome)||!c.sha256||!c.output)return;
+      let data;
+      try{data=JSON.parse(c.output)}catch{return}
+      if(data?.operation!=='diagnostics'||data.truncated!==false||data.sha256!==c.sha256||
+         data.count!==c.diagnostics||data.items?.length!==data.count)return;
+      const f=location(c.path,root);
+      if(f.key!==key)return;
+      if(await info(f)!==c.sha256)return {error:'Source changed. Repeat the syntax diagnostics on the current version.'};
+      if(relevant(files.get(key)))sources.push(f);
+    }
+    return {targets:[],sources,scopeAdjusted:{diagnostics:checks.size}};
+  }
+  // Classify paths using current user requirements and server observations,
+  // never a model's prose. A check subject still needs a prior read and a
+  // matching digest. A directory observation cannot stand in for a file.
+  async function reportScope(report,inspected){
+    const diagnostic=await diagnosticScope(report);
+    if(diagnostic)return diagnostic;
+    const inputs=new Set();
+    if(work.requestedChange===false && work.contract?.editing===false && !work.investigationGoals?.length){
+      for(const p of [...(work.protectedFiles||[]),...(work.requiredReads||[]),...(work.requiredTests||[])])
+        inputs.add(fileKey(path.resolve(root,p)));
+    }
+    const sources=new Map(),targets=new Map();
+    let moved=0,listed=0;
+    for(const p of pathList(report.targets)){
+      const input=inputs.size?inputLocation(p):null;
+      if(input&&inputs.has(input.key)){
+        sources.set(input.key,input);
+        moved=sources.size;
+      }else{
+        const f=location(p);
+        // A registered input with a trailing explanation must not turn
+        // into permission to create a non-existent file of that name.
+        const annotated=/^(.+?)\s+[(\[]/.exec(p);
+        if(inputs.size&&annotated&&inputs.has(inputLocation(annotated[1]).key)&&await info(f)===null)
+          return {error:'Cite exact file paths without notes. For inspection use targets:[] and place the inspected file in sources.'};
+        targets.set(f.key,f);
+      }
+    }
+    for(const p of pathList(report.sources)){
+      const f=inputLocation(p);
+      if(!files.has(f.key)&&!targets.has(f.key)&&!sources.has(f.key)&&
+         inspected.some(e=>e.name==='list_directory'&&!e.partial&&fileKey(e.root)===fileKey(f.root)&&
+           fileKey(path.resolve(e.root,e.path))===f.key)&&await info(f)==='directory'){
+        listed++;
+        continue;
+      }
+      sources.set(f.key,f);
+    }
+    return {targets:[...targets.values()],sources:[...sources.values()],
+      ...(moved||listed?{scopeAdjusted:{inputs:moved,directories:listed}}:{})};
+  }
   // A completed checklist may echo the pre-edit diagnosis. Do not compare
   // our own verified write against the old read, or approve a new proposal.
   // Keep the original decision only for identical scope and current bytes.
   async function verifiedClosure(report){
     const d=s.decision;
-    if(!d||phase()!=='verify'||s.failure||s.blocked||s.report||Object.keys(s.pending).length)return;
+    if(!d||d.scopeAdjusted?.diagnostics||phase()!=='verify'||s.failure||s.blocked||s.report||Object.keys(s.pending).length)return;
+    const scope=await reportScope(report,s.probes.filter(relevant));
+    if(scope.error)return scope.error;
+    if(scope.scopeAdjusted?.diagnostics)return;
     const same=(items,paths)=>{
-      const keys=new Set(pathList(paths).map(p=>location(p).key));
+      const keys=new Set(paths.map(f=>f.key));
       return keys.size===items.length&&items.every(f=>keys.has(f.key));
     };
-    if(!same(d.targets,report.targets)||!same(d.sources,report.sources))return;
+    if(!same(d.targets,scope.targets)||!same(d.sources,scope.sources))return;
     const seen=new Set();
     for(const f of [...d.targets,...d.sources]){
       if(seen.has(f.key))continue;
@@ -460,9 +556,9 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     if([cause,impact,verification].some(v=>!v||/^(?:todo|tbd|n\/a|미정|확인 예정|unknown)$/i.test(v))||
         new Set([cause,impact,verification]).size!==3)return 'Provide distinct, concrete public findings for cause, impact and verification.';
     if(s.previous===cause&&s.failure)return 'Reassess the failed assumption. Record what the fresh evidence changes.';
-    const targets=pathList(report.targets).map(p=>location(p));
-    const sources=pathList(report.sources).map(p=>location(p));
     const inspected=s.probes.filter(relevant);
+    const {targets,sources,scopeAdjusted,error}=await reportScope(report,inspected);
+    if(error)return error;
     const versions={};
     // Report all missing source/target reads together. Resolving one name
     // at a time can otherwise take a separate model round for every file.
@@ -511,9 +607,11 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     }
     if(missing.size)return 'Missing prior successful read_file for '+[...missing].join(', ').slice(0,1300)+
       (rechecked.size?'. '+rechecked.size+' other cited files match their full hashes. Keep them in sources.':'.')+
-      ' Correct invalid paths. Cite file paths only. The server tracks tool results separately. Read only missing inputs together and wait for results.';
-    if(!targets.length&&!sources.length&&!inspected.some(p=>p.name==='list_directory'))
+      ' Correct invalid paths. Cite file paths only. Omit annotations and directories. For inspection only use targets:[]. The server tracks tool results separately. Read only missing inputs together and wait for results.'+
+      (targets.length?' For existing files to edit, also trace each caller or search references before resubmitting.':'');
+    if(!targets.length&&!sources.length&&!scopeAdjusted?.diagnostics&&!inspected.some(p=>p.name==='list_directory'))
       return 'Missing workspace observations. Inspect the destination and list actual targets.';
+    const untraced=[];
     for(const f of targets){
       const current=prechecked.has(f.key)?prechecked.get(f.key):await info(f);
       const here=inspected.filter(p=>fileKey(p.root)===fileKey(f.root));
@@ -538,7 +636,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
             p.query.toLowerCase().includes(path.basename(f.path).toLowerCase())||stem(f).length>1&&p.query.toLowerCase().includes(stem(f))||p.query.split(/[^\p{L}\p{N}_]+/u).some(token=>token.length>1&&excerpts.get(f.key)?.includes(token)))||
           p.name==='project_inspect'&&['references','dependencies','tests'].includes(p.operation)&&
             p.path!=='.'&&fileKey(path.resolve(p.root,p.path))===f.key));
-        if(!related&&!searched)return 'Trace callers and effects for '+f.path+' first. Search relevant references, or read and cite a related caller/test. Narrow any incomplete search.';
+        if(!related&&!searched)untraced.push(f.path);
       }
       if(versions[f.key]!==undefined&&versions[f.key]!==current){
         reset('조사 후 변경됨 · '+f.path);
@@ -551,8 +649,10 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       reset('관련 파일 변경됨 · '+f.path);
       return 'Dependency changed. Inspect again: '+f.path;
     }
+    if(untraced.length)return 'Trace callers and effects for '+untraced.join(', ')+' first. Search relevant references for each edit, or read and cite a related caller/test. Narrow any incomplete search. For inspection only, put read files in sources and use targets:[].';
     const findings={cause,impact,verification};
     const decision={...findings,targets,sources,versions,round:s.round,reviewed:false,
+      ...(scopeAdjusted?{scopeAdjusted}:{}),
       ...(rechecked.size?{rechecked:[...rechecked]}:{})};
     // Independent assessment before consequential changes. It can veto a
     // proposal but never grants permissions or substitutes for an observation.
@@ -606,11 +706,72 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     delete s.reviewAfter;
     delete s.report;
     delete s.blocked;
+    delete s.checkGap;
     s.phase='ready';
 
     delete s.failure;
     delete s.previous;
     return null;
+  }
+
+  // Match rejections by operation and path, not tool-call ID or the
+  // model's choice of rollback declarations. No raw command is persisted.
+  const shellId=a=>createHash('sha256').update(JSON.stringify([a.workspace||root,String(a.command||'').trim()])).digest('hex');
+  const attempts=new Map();
+  const literal=(p,ws)=>{
+    const base=location('.',ws);
+    // Paths passed to PowerShell are literal relative to its cwd. A folder
+    // alias accepted by read_file must never redirect a shell write.
+    const {resolved,relative}=scopedPath(base.root,p);
+    return {root:base.root,key:fileKey(resolved),path:relative,resolved};
+  };
+  function shellGap(a,reason){
+    const spec=shellScope(a);
+    const code=spec.issue||(/^New target/.test(reason)?'uncovered-target':
+      /^Missing inspected/.test(reason)?'missing-input':/changed/i.test(reason)?'changed':
+      /Investigation required/.test(reason)?'missing-investigation':'scope');
+    const id=shellId(a),key=id+':'+code;
+    const count=(attempts.get(key)||0)+1;
+    if(attempts.size>=64&&!attempts.has(key))attempts.delete(attempts.keys().next().value);
+    attempts.set(key,count);
+    if(!spec.issue&&code!=='changed')refreshAfter=s.round;
+    if(!spec.issue&&!spec.targets.length&&['syntax','test'].includes(spec.kind)&&
+        code==='missing-input'&&(!s.blocked||s.blocked==='check'&&s.checkGap?.id===id)){
+      s.blocked='check';
+      s.checkGap={id,kind:spec.kind,runner:spec.runner,paths:spec.subjects.map(p=>literal(p,a.workspace).key)};
+    }else if(spec.kind==='lookup'&&!spec.targets.length&&!s.blocked)s.blocked='lookup';
+    else s.blocked=true;
+    const hint=count===1?'':code==='missing-input'?
+      ' Do not retry unchanged. Batch only missing read_file calls, wait for results. Use code_inspect for syntax or run_tests for an explicit suite.':
+      ' Repeated gap. Changing track_paths alone is not a fix. Separate the check from writes and launch. Keep valid observations and submit only the missing scope.';
+    return {hint,meta:{shellIssue:code,shellKind:spec.kind,...(count>1?{repeatedGap:count}:{})}};
+  }
+  async function shellInputs(spec,a,checked){
+    if(spec.issue)return spec.issue==='dynamic-directory'
+      ?'Use a literal workspace subdirectory or a workspace setting. Do not change directories dynamically.'
+      :'Cannot resolve all shell outputs. Separate operations. Use file tools or one literal destination per write. Do not hide writes behind expressions or nested commands.';
+    if(spec.cwd){
+      const folder=literal(spec.cwd,a.workspace);
+      if(await info(folder)!=='directory')return 'Inspect the working directory with list_directory before using Set-Location.';
+    }
+    const missing=[];
+    // A literal read is itself a discovery operation. Listing that same
+    // file in input_paths must not require a second read before discovery.
+    const discovery=spec.kind==='lookup'&&!spec.targets.length&&spec.inputs.length
+      ?new Set((spec.reads||[]).map(p=>literal(p,a.workspace).key)):null;
+    for(const p of spec.inputs){
+      const f=literal(p,a.workspace),e=files.get(f.key);
+      if(discovery?.has(f.key))continue;
+      const approved=s.decision?.versions[f.key];
+      const expected=approved??(relevant(e)?e.sha256:undefined);
+      if(!expected||expected==='directory'){missing.push(f.path);continue}
+      if(await info(f)!==expected){
+        if(approved)drift(f);
+        return 'Input changed: '+f.path+'. Read the new version and reassess before executing.';
+      }
+      if(approved)checked.add(f.key);
+    }
+    if(missing.length)return 'Missing inspected inputs: '+missing.join(', ')+'. Use read_file only for these inputs and wait. Inputs are not edit targets. Keep previous current reads.';
   }
 
   async function before(name,a,targets,plan){
@@ -619,9 +780,20 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       if(!last||last>=s.round)return 'Inspect the current '+family+' screen or snapshot in a prior response before interacting.';
     }
     const command=commandTool(name);
-    if(name==='run_powershell'&&!targets.length&&diagnostic(a.command))return;
+    const spec=command?shellScope(a):null;
+    // Reuse a digest only within this call. A queued operation gets a new
+    // set and checks the actual bytes again while it owns the write lock.
+    const checked=new Set();
+    if(spec){
+      const reason=await shellInputs(spec,a,checked);
+      if(reason)return reason;
+      targets=unique([...targets,...spec.targets]);
+      if(name==='run_powershell'&&!targets.length&&isCheck(spec.kind))return;
+    }
     if(!command&&!targets.length)return;
-    const scope=targets.map(f=>location(f,name==='apply_edits'?undefined:a.workspace));
+    if(s.decision?.scopeAdjusted?.diagnostics)
+      return 'Diagnostic evidence supports reporting only. Inspect source files and submit a separate investigation before changing state.';
+    const scope=targets.map(f=>command?literal(f,a.workspace):location(f,name==='apply_edits'?undefined:a.workspace));
     const code=scope.some(f=>sourceFile.test(f.path));
     const detailed=code||technical.test(text)||command||name==='delete_file'||!!s.decision||
       scope.some(f=>!plainData.test(f.path)&&name!=='init_agents_md');
@@ -637,17 +809,24 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
         return 'Input changed. Re-read the current files before writing.';
       }
     }
-    if(command&&!scope.length&&/(?:\b(?:Set-Content|Add-Content|Out-File|Clear-Content|Remove-Item|Copy-Item|Move-Item|New-Item|Rename-Item)\b|>{1,2}\s*[^&])/i.test(a.command))
-      return 'Use a file tool or declare actual targets with track_paths before changing files.';
     if(detailed&&(!s.decision||!plan?.steps?.length||plan.steps.every(t=>t.status==='done'||t.status==='skipped')))
       return 'Investigation required before changing state. '+
-        (command?'For syntax use code_inspect diagnostics, for tests use run_tests. Separate verification from launch, redirection and edits. Do not treat inline scripts as read-only. ':'')+instructions;
+        (spec?.kind==='launch'?'For execution only, cite inspected entry points and dependencies in sources; targets are files to change, not scripts to read. ':
+          command?'For syntax use code_inspect diagnostics, for tests use run_tests. Separate verification from launch, redirection and edits. Do not treat inline scripts as read-only. ':'')+instructions;
     if(detailed){
-      for(const f of scope)if(!s.decision.targets.some(t=>t.key===f.key))
-        return 'New target '+f.path+' is not covered. '+instructions;
-      if(!scope.length&&command&&s.decision.targets.length)
+      const uncovered=scope.filter(f=>!s.decision.targets.some(t=>t.key===f.key));
+      if(uncovered.length){
+        const files=uncovered.map(f=>f.path).join(', ');
+        if(!spec)return 'New target '+files+' is not covered. '+instructions;
+        return 'New target '+files+' is not covered. Inspect new outputs (list_directory if absent, read_file and trace effects if existing). Include all writes in investigation.targets. Keep existing sources. Use input_paths only for additional read dependencies.';
+      }
+      if(!scope.length&&command&&s.decision.scopeAdjusted&&!s.decision.targets.length&&
+         (spec.kind!=='launch'||s.decision.scopeAdjusted.inputs&&!work.contract?.runtime))
+        return 'Inspection evidence covers only read-only checks. Declare the actual writes and investigate them before changing state.';
+      if(!scope.length&&command&&s.decision.targets.length&&spec.kind!=='launch')
         return 'Declare the investigated files in track_paths for shell changes. Use code_inspect diagnostics for syntax, run_tests for tests. Keep verification separate from changes and launch.';
-      const checked=new Set();
+      if(spec?.kind==='launch'&&spec.inputs.some(p=>!s.decision.versions[literal(p,a.workspace).key]))
+        return 'Cite the inspected script and its dependencies in investigation.sources. Declare only actual writes in targets. Reuse current reads.';
       for(const f of [...s.decision.targets,...s.decision.sources]){
         if(checked.has(f.key))continue;
         checked.add(f.key);
@@ -698,6 +877,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     },
     get reproduced(){return !!priorInputs?.reproduced},
     get recheckedSources(){return s.decision?.rechecked?.length||0},
+    get scopeAdjusted(){return s.decision?.scopeAdjusted},
     get reusedReview(){return !!(reviewed?.reuse&&s.decision===reviewed.decision)},
     get needPlan(){return technical.test(text)||/\.[cm]?[jt]sx?\b/i.test(text)},
     get instructions(){return instructions},
@@ -714,7 +894,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
       const last=files.get(fileKey(fullPath));
       return !!last && last.sha256===sha256 && last.round<=Math.max(s.after??-1,s.reviewAfter??-1,refreshAfter);
     },
-    analyze,before,observe,view,verifiedClosure,
+    analyze,before,observe,view,verifiedClosure,shellGap,
     get needsDiagnosis(){return !!(s.active&&s.failure&&!s.decision&&work.requestedChange)},
     get needsRecheck(){return !!s.report},
     get needsVerification(){return Object.keys(s.pending).length>0},
@@ -722,7 +902,7 @@ export function createInvestigation({work,roots,root,goal,observed,readCache,per
     block({lookup=false}={}){
       // A successful alternative observation can resolve a refused lookup.
       // Never clear a missing change precondition this way.
-      if(s.blocked!==true)s.blocked=lookup?'lookup':true;
+      if(!lookup||!s.blocked)s.blocked=lookup?'lookup':true;
     },
     invalidate:reset,
   };
